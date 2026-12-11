@@ -6,8 +6,8 @@ const COL = ['', '#0f8a4f', '#7cc242', '#f39c1f', '#e0322b'];
 const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 const EPOCH = Date.UTC(2000, 0, 1);
 const PAGE = 60;
-let D = null, E = [], idx = [], cat = [], acts = [], coms = [];
-let results = [], shown = 0, mode = 'search', here = null, levelFilter = new Set(), typeFilter = '';
+let D = null, E = [], cat = [], acts = [], coms = [];
+let results = [], shown = 0, mode = 'search', here = null, levelFilter = new Set(), typeFilter = '', histMode = false;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -86,15 +86,17 @@ async function load() {
   D = JSON.parse(txt);
   E = D.e; acts = D.meta.acts; coms = D.meta.coms;
   const catCache = new Map();
-  idx = new Array(E.length); cat = new Array(E.length);
+  cat = new Array(E.length);
   for (let i = 0; i < E.length; i++) {
     const e = E[i];
-    idx[i] = ' ' + norm(e[0] + ' ' + e[1] + ' ' + e[2] + ' ' + coms[e[3]]) + ' ';
     const k = e[7][0].slice(2).join(',');
     let c = catCache.get(k);
     if (!c) { c = catOf(e[7][0].slice(2).map(a => acts[a]).join('|')); catCache.set(k, c); }
     cat[i] = c;
   }
+  $('#loadMsg').textContent = 'Préparation de la recherche…';
+  await new Promise(r => setTimeout(r, 30));
+  buildIndex();
   $('#loading').hidden = true;
   $('#q').disabled = false;
   $('#aboutStats').textContent = `${E.length.toLocaleString('fr-FR')} établissements, ${D.meta.inspections.toLocaleString('fr-FR')} contrôles, du ${fmt(Math.round((Date.parse(D.meta.from) - EPOCH) / 864e5))} au ${fmt(Math.round((Date.parse(D.meta.to) - EPOCH) / 864e5))}. Données préparées le ${D.meta.generated}.`;
@@ -103,38 +105,204 @@ async function load() {
 }
 
 // ---------- search ----------
+const ABBR = { st: 'saint', ste: 'sainte', sts: 'saints', bd: 'boulevard', bld: 'boulevard', boul: 'boulevard', av: 'avenue', ave: 'avenue', pl: 'place', r: 'rue', ch: 'chemin', che: 'chemin', rte: 'route', imp: 'impasse', all: 'allee', fbg: 'faubourg', fg: 'faubourg', qu: 'quai', crs: 'cours', sq: 'square', res: 'residence', zi: 'zone', za: 'zone', zac: 'zone', cc: 'centre', ctre: 'centre', gd: 'grand', gde: 'grande', pte: 'porte', mcdo: 'mcdonald', macdo: 'mcdonald', mcdonalds: 'mcdonald', mcdonald: 'mcdonald', macdonald: 'mcdonald', macdonalds: 'mcdonald', bk: 'burger', boulangeri: 'boulangerie', resto: 'restaurant', restau: 'restaurant', arr: 'arrondissement', er: '', e: '' };
+const STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'a', 'au', 'aux', 'en', 'sur', 'chez', 'the', 'er', 'e', 'eme', 's']);
+const STREET = new Set(['rue', 'avenue', 'boulevard', 'place', 'quai', 'chemin', 'route', 'cours', 'allee', 'impasse', 'faubourg', 'square', 'passage', 'promenade', 'esplanade', 'parvis', 'voie', 'sentier', 'rond', 'galerie', 'mail', 'villa', 'cite', 'hameau', 'lieu']);
+const canon = w => (w in ABBR ? ABBR[w] : w);
+const words = s => norm(s).split(' ').filter(Boolean).map(canon).filter(Boolean);
+let VOC = [], vocId = new Map(), W, WS, WN, WA, WC; // word ids per establishment, with field boundaries
+function buildIndex() {
+  const ids = [], starts = new Int32Array(E.length + 1), nameEnd = new Int32Array(E.length), addrEnd = new Int32Array(E.length), cityEnd = new Int32Array(E.length);
+  const actWords = acts.map(a => [...new Set(words(a.replace(/\|/g, ' ')))]);
+  const id = w => { let k = vocId.get(w); if (k === undefined) { k = VOC.length; VOC.push(w); vocId.set(w, k); } return k; };
+  for (let i = 0; i < E.length; i++) {
+    const e = E[i];
+    starts[i] = ids.length;
+    for (const w of words(e[0])) ids.push(id(w));
+    nameEnd[i] = ids.length;
+    for (const w of words(e[1])) ids.push(id(w));
+    addrEnd[i] = ids.length;
+    for (const w of words(coms[e[3]] + ' ' + e[2])) ids.push(id(w));
+    cityEnd[i] = ids.length;
+    const seen = new Set();
+    for (const a of e[7][0].slice(2)) for (const w of actWords[a]) if (!seen.has(w)) { seen.add(w); ids.push(id(w)); }
+  }
+  starts[E.length] = ids.length;
+  W = Int32Array.from(ids); WS = starts; WN = nameEnd; WA = addrEnd; WC = cityEnd;
+}
+// bounded Damerau-Levenshtein
+function lev(a, b, max) {
+  const la = a.length, lb = b.length;
+  if (Math.abs(la - lb) > max) return max + 1;
+  let p2 = null, p = Array.from({ length: lb + 1 }, (_, j) => j);
+  for (let i = 1; i <= la; i++) {
+    const c = [i]; let best = i;
+    for (let j = 1; j <= lb; j++) {
+      let v = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (p2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, p2[j - 2] + 1);
+      c[j] = v; if (v < best) best = v;
+    }
+    if (best > max) return max + 1;
+    p2 = p; p = c;
+  }
+  return p[lb];
+}
+const tokCache = new Map();
+// returns Map vocabId -> quality (3 exact, 2 prefix, 1 fuzzy)
+function matchTok(t, last) {
+  const key = t + (last ? '*' : '');
+  if (tokCache.has(key)) return tokCache.get(key);
+  const m = new Float32Array(VOC.length); let n = 0;
+  const set = (k, v) => { if (!m[k]) n++; m[k] = Math.max(m[k], v); };
+  const maxd = t.length >= 8 ? 2 : t.length >= 4 || LOOSE.has(t) ? 1 : 0;
+  const isNum = /^\d+$/.test(t);
+  for (let k = 0; k < VOC.length; k++) {
+    const w = VOC[k];
+    if (w === t) { set(k, 3); continue; }
+    if (w.startsWith(t) && (last || t.length >= 3 || isNum)) { set(k, isNum && t.length < 5 && w.length === 5 ? 0.5 : 2); continue; }
+    if (!maxd || isNum || w[0] !== t[0] && w[1] !== t[1]) continue;
+    if (lev(t, w, maxd) <= maxd) { set(k, 1); continue; }
+    if (last && t.length >= 5 && w.length > t.length && lev(t, w.slice(0, t.length), 1) <= 1) set(k, 0.8);
+  }
+  if (tokCache.size > 30) tokCache.clear();
+  tokCache.set(key, m);
+  return m;
+}
 function passes(i) {
   if (typeFilter && !cat[i].has(typeFilter)) return false;
-  if (levelFilter.size && !levelFilter.has(E[i][7][0][1])) return false;
+  if (levelFilter.size) {
+    const h = E[i][7];
+    if (histMode) { if (!h.some(x => levelFilter.has(x[1]))) return false; }
+    else if (!levelFilter.has(h[0][1])) return false;
+  }
   return true;
 }
-function search() {
-  const q = norm($('#q').value);
-  if (!q) { mode = 'home'; return showHome(); }
-  mode = 'search';
-  const toks = q.split(' ');
-  const out = [];
-  for (let i = 0; i < E.length; i++) {
-    const s = idx[i];
-    let ok = true;
-    for (const t of toks) { if (s.indexOf(t) < 0) { ok = false; break; } }
-    if (ok && passes(i)) out.push(i);
+// glued words ("burgerking", "burgerkig") become two words when the whole has no direct match
+function expand(t) {
+  if (t.length < 6 || vocId.has(t)) return [t];
+  let fuzzy2 = false;
+  for (let k = 0; k < VOC.length; k++) {
+    const w = VOC[k];
+    if (w.startsWith(t)) return [t];
+    if (w[0] !== t[0] && w[1] !== t[1]) continue;
+    const d = lev(t, w, 2);
+    if (d <= 1) return [t];
+    if (d === 2 && t.length >= 8) fuzzy2 = true;
   }
-  // rank: name starts with query > word starts > rest; then most recent inspection
-  const sc = new Map(out.map(i => [i, score(i, toks)]));
-  out.sort((a, b) => sc.get(b) - sc.get(a) || E[b][7][0][0] - E[a][7][0][0]);
-  results = out; shown = 0;
-  $('#status').textContent = out.length ? `${out.length.toLocaleString('fr-FR')} résultat${out.length > 1 ? 's' : ''}` : '';
+  for (let p = t.length - 3; p >= 3; p--) {
+    const l = t.slice(0, p), r = t.slice(p);
+    if (!vocId.has(l)) continue;
+    for (let k = 0; k < VOC.length; k++) {
+      const w = VOC[k];
+      if (w[0] === r[0] && (w === r || w.startsWith(r) || lev(r, w, 1) <= 1)) { LOOSE.add(r); return [l, r]; }
+    }
+  }
+  return [t]; // fuzzy2 (two typos) stays a single word when no split works
+}
+const LOOSE = new Set();
+let searchSeq = 0;
+function search() {
+  const raw = $('#q').value;
+  $('#qx').hidden = !raw;
+  let toks = words(raw);
+  if (!toks.length) { mode = 'home'; $('#anchor').hidden = true; return showHome(); }
+  mode = 'search';
+  const kept = toks.filter(t => !STOP.has(t));
+  if (kept.length) toks = kept;
+  toks = toks.flatMap(expand);
+  const lastTyped = !/\s$/.test(raw);
+  const mt = toks.map((t, j) => matchTok(t, lastTyped && j === toks.length - 1));
+  const need = toks.length;
+  const run = allowMiss => {
+    const out = [];
+    for (let i = 0; i < E.length; i++) {
+      if (!passes(i)) continue;
+      let sc = 0, miss = 0, nameHits = 0, addrHits = 0;
+      const s0 = WS[i], s1 = WS[i + 1], n1 = WN[i], a1 = WA[i], c1 = WC[i];
+      for (let j = 0; j < need; j++) {
+        const m = mt[j]; let best = 0, field = 0;
+        for (let k = s0; k < s1; k++) {
+          const q = m[W[k]];
+          if (q) { const f = k < n1 ? 3 : k < a1 ? 1.6 : k < c1 ? 3 : 1.2; if (q * f > best) { best = q * f; field = k < n1 ? 1 : k < a1 ? 2 : k < c1 ? 3 : 4; } }
+        }
+        if (!best) { if (++miss > allowMiss) break; continue; }
+        sc += best; if (field === 1) nameHits++; else if (field === 2) addrHits++;
+      }
+      if (miss > allowMiss) continue;
+      // name starting with the query, and freshness, as tie-breakers
+      if (nameHits && mt[0][W[s0]]) sc += 2;
+      if (cat[i].has('resto')) sc += 0.5;
+      out.push([sc - miss * 4, i, nameHits, addrHits]);
+    }
+    return out;
+  };
+  let out = run(0), approx = false;
+  const exactN = out.length;
+  if (out.length < 3 && need >= 2) {
+    const have = new Set(out.map(x => x[1]));
+    const more = run(1).filter(x => !have.has(x[1]));
+    if (more.length) { approx = !out.length; out = out.concat(more.map(x => (x[0] -= 1000, x))); }
+  }
+  out.sort((a, b) => b[0] - a[0] || E[b[1]][7][0][0] - E[a[1]][7][0][0]);
+  results = out.map(x => x[1]); results.dist = null; shown = 0;
+  // address search: best hits matched on the street, not on the name
+  const top = out.slice(0, 5);
+  const streetWord = toks.some(t => STREET.has(t)) || /^\s*\d+\s*(bis|ter)?\s+\D/.test(raw.toLowerCase());
+  const addrLike = streetWord && top.some(x => x[3] > 0);
+  $('#status').textContent = !out.length ? '' : approx ? `Pas de résultat exact. Résultats approchés (un des mots ne correspond pas) :` : `${exactN.toLocaleString('fr-FR')} résultat${exactN > 1 ? 's' : ''}${out.length > exactN ? ', puis des résultats approchés' : ''}`;
   $('#list').innerHTML = '';
   $('#empty').hidden = !!out.length;
-  $('#empty').textContent = 'Aucun établissement trouvé. Essaie avec moins de mots, ou juste le nom de la ville.';
+  $('#empty').textContent = 'Aucun établissement trouvé. Vérifie l\'orthographe ou essaie avec moins de mots, par exemple juste le nom et la ville.';
+  $('#anchor').hidden = true;
+  if (addrLike) return addressMode(raw, out, ++searchSeq);
   renderMore();
 }
-function score(i, toks) {
-  const n = ' ' + norm(E[i][0]) + ' ', c = ' ' + norm(coms[E[i][3]]) + ' ' + E[i][2] + ' ';
-  let s = n.startsWith(' ' + toks[0]) ? 3 : 0;
-  for (const t of toks) { if (n.includes(' ' + t)) s += 2; if (c.includes(' ' + t)) s += 3; }
-  return s;
+// ---------- address search: show what's around ----------
+let anchor = null;
+async function addressMode(raw, out, seq) {
+  // local guess: best street match, preferring the house number typed
+  const num = (raw.match(/^\s*(\d+)/) || [])[1];
+  let best = out.find(x => x[2] === 0 && x[3] > 0 && E[x[1]][4] && num && norm(E[x[1]][1]).startsWith(num + ' ')) || out.find(x => x[3] > 0 && E[x[1]][4]);
+  let label = best ? (E[best[1]][1] + ', ' + coms[E[best[1]][3]]) : raw;
+  let ll = best ? [E[best[1]][4] / 1e5, E[best[1]][5] / 1e5] : null;
+  let precise = false;
+  showAround(ll, label, out, false);
+  // online: ask the national address database for the exact spot
+  if (navigator.onLine) {
+    try {
+      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 3000);
+      const near = ll ? `&lat=${ll[0]}&lon=${ll[1]}` : '';
+      const r = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(raw)}&limit=1${near}`, { signal: ctl.signal });
+      const j = await r.json();
+      const f = j.features && j.features[0];
+      if (seq !== searchSeq) return;
+      if (f && f.properties.score > 0.45 && (!ll || dist(ll[0], ll[1], f.geometry.coordinates[1], f.geometry.coordinates[0]) < 30)) {
+        ll = [f.geometry.coordinates[1], f.geometry.coordinates[0]]; label = f.properties.label; precise = true;
+        showAround(ll, label, out, precise);
+      }
+    } catch (e) {}
+  }
+}
+function showAround(ll, label, out, precise) {
+  if (!ll) { renderMore(); return; }
+  anchor = { ll, label };
+  const cand = [];
+  for (let i = 0; i < E.length; i++) {
+    const e = E[i]; if (!e[4] || !passes(i)) continue;
+    const y = e[4] / 1e5, x = e[5] / 1e5;
+    if (Math.abs(y - ll[0]) > 0.02 || Math.abs(x - ll[1]) > 0.03) continue;
+    const d = dist(ll[0], ll[1], y, x);
+    if (d <= 1.2) cand.push([d, i]);
+  }
+  cand.sort((a, b) => a[0] - b[0]);
+  results = cand.map(c => c[1]); results.dist = new Map(cand.map(c => [c[1], c[0]])); shown = 0;
+  $('#anchor').hidden = false;
+  $('#anchorLbl').textContent = label;
+  $('#anchorSub').textContent = `${cand.length.toLocaleString('fr-FR')} établissement${cand.length > 1 ? 's' : ''} à moins de 1,2 km${precise ? '' : ' (position estimée)'}`;
+  $('#status').textContent = '';
+  $('#empty').hidden = !!cand.length;
+  $('#list').innerHTML = '';
+  renderMore();
 }
 
 function dist(a, b, c, d) { const R = 6371, p = Math.PI / 180, x = (d - b) * p * Math.cos((a + c) / 2 * p), y = (c - a) * p; return R * Math.sqrt(x * x + y * y); }
@@ -175,7 +343,12 @@ function row(i, d) {
   const old = todayN() - h[0][0] > 730;
   const dl = d != null ? (d < 1 ? Math.round(d * 1000) + ' m' : d.toFixed(1).replace('.', ',') + ' km') : '';
   const strip = h.length > 1 ? ` · ${h.length} contrôles` : '';
-  return `<button class="row" data-i="${i}">${badge(l)}<span class="t"><b>${esc(e[0])}</b><span>${esc(LVs[l])} · ${esc(fmtShort(h[0][0]))}${strip}${old ? ' · ancien' : ''}</span><span>${esc(e[1] ? e[1] + ', ' : '')}${esc(coms[e[3]] || '')}</span></span><span class="d">${dl}</span></button>`;
+  let past = '';
+  if (histMode && levelFilter.size && !levelFilter.has(l)) {
+    const hit = h.find(x => levelFilter.has(x[1]));
+    if (hit) past = `<span class="past" style="--c:${COL[hit[1]]}">A eu « ${esc(LVs[hit[1]])} » en ${esc(fmtShort(hit[0]))}</span>`;
+  }
+  return `<button class="row" data-i="${i}">${badge(l)}<span class="t"><b>${esc(e[0])}</b><span>${esc(LVs[l])} · ${esc(fmtShort(h[0][0]))}${strip}${old ? ' · ancien' : ''}</span>${past}<span>${esc(e[1] ? e[1] + ', ' : '')}${esc(coms[e[3]] || '')}</span></span><span class="d">${dl}</span></button>`;
 }
 function renderMore() {
   const part = results.slice(shown, shown + PAGE);
@@ -267,7 +440,7 @@ $('#listBtn').onclick = () => { location.hash = ''; };
 let mapLoading = null;
 function loadScript(src) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.body.appendChild(s); }); }
 async function openMap() {
-  window.HR = { E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
+  window.HR = { anchor: () => ($('#anchor').hidden || mode !== 'search' ? null : anchor), E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
   try {
     if (!window.L) { mapLoading = mapLoading || loadScript('lib/leaflet.js').then(() => loadScript('map.js')); await mapLoading; }
     window.HRmap.open();
@@ -280,6 +453,9 @@ $('#q').onkeydown = ev => { if (ev.key === 'Enter') { clearTimeout(tm); search()
 $('#near').onclick = () => { if (E.length) nearby(); };
 const rerun = () => { if (!E.length) return; if (!$('#map').hidden && window.HRmap) return window.HRmap.refresh(); if (mode === 'near' && here) runNearby(); else if ($('#q').value) search(); else showHome(); };
 $('#type').onchange = () => { typeFilter = $('#type').value; rerun(); };
+$('#lvMode').onchange = () => { histMode = $('#lvMode').value === 'hist'; rerun(); };
+$('#qx').onclick = () => { $('#q').value = ''; $('#qx').hidden = true; $('#anchor').hidden = true; search(); $('#q').focus(); };
+$('#anchorMap').onclick = () => { location.hash = 'carte'; };
 for (const c of document.querySelectorAll('.chip')) {
   c.setAttribute('aria-pressed', 'false');
   c.onclick = () => { const l = +c.dataset.l; levelFilter.has(l) ? levelFilter.delete(l) : levelFilter.add(l); c.setAttribute('aria-pressed', levelFilter.has(l)); rerun(); };

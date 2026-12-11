@@ -2,7 +2,7 @@
 const H = window.HR;
 const $ = s => document.querySelector(s);
 let map, layer, meDot, tilesFailed = 0, tilesOk = 0;
-const TILE = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
 function setHeader() { document.documentElement.style.setProperty('--hh', $('#top').offsetHeight + 'px'); }
 
@@ -10,8 +10,8 @@ function init() {
   setHeader();
   map = L.map('mapc', { zoomControl: false, preferCanvas: true, worldCopyJump: false, maxZoom: 19, minZoom: 5 });
   L.control.zoom({ position: 'topright' }).addTo(map);
-  const tl = L.tileLayer(TILE, { subdomains: 'abcd', maxZoom: 19,
-    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a> · Alim\'confiance' });
+  const tl = L.tileLayer(TILE, { maxZoom: 19,
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Alim\'confiance' });
   tl.on('tileerror', () => { tilesFailed++; note(); });
   tl.on('tileload', () => { tilesOk++; if (tilesFailed && tilesOk > 4) { tilesFailed = 0; note(); } });
   tl.addTo(map);
@@ -21,19 +21,36 @@ function init() {
   $('#mapLocate').onclick = locate;
   $('#mapSave').onclick = saveArea;
 
-  // start view: around the user, else around the current results, else last view, else France
-  let start = null;
-  try { start = JSON.parse(localStorage.getItem('mapView')); } catch (e) {}
-  const here = H.here();
-  const res = H.results();
-  if (here) map.setView(here, 16);
-  else if (res && res.length && H.mode() !== 'home') {
-    const pts = res.slice(0, 300).map(i => H.E[i]).filter(e => e[4]).map(e => [e[4] / 1e5, e[5] / 1e5]);
-    if (pts.length) map.fitBounds(pts, { maxZoom: 16, padding: [30, 30] }); else map.setView([46.6, 2.4], 6);
-  } else if (start) map.setView(start.c, start.z);
-  else map.setView([46.6, 2.4], 6);
+  center(true);
   draw();
   map.on('moveend', () => { try { localStorage.setItem('mapView', JSON.stringify({ c: map.getCenter(), z: map.getZoom() })); } catch (e) {} });
+}
+
+let lastCtx = null, pin = null;
+function ctxKey() {
+  const a = H.anchor(); if (a) return 'a' + a.label;
+  const r = H.results(); if (r && r.length && H.mode() !== 'home') return H.mode() + r.slice(0, 5).join(',');
+  return 'home';
+}
+// view: around a searched address, else the current results, else the user, else last view, else France
+function center(first) {
+  const k = ctxKey();
+  if (!first && k === lastCtx) return;
+  lastCtx = k;
+  if (pin) { pin.remove(); pin = null; }
+  const a = H.anchor(), res = H.results(), here = H.here();
+  if (a) {
+    map.setView(a.ll, 17);
+    pin = L.marker(a.ll, { icon: L.divIcon({ className: 'cluIcon', html: '<div class="pin"></div>', iconSize: [0, 0] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
+  } else if (H.mode() === 'near' && here) map.setView(here, 16);
+  else if (res && res.length && H.mode() === 'search') {
+    const pts = res.slice(0, 300).map(i => H.E[i]).filter(e => e[4]).map(e => [e[4] / 1e5, e[5] / 1e5]);
+    if (pts.length) map.fitBounds(pts, { maxZoom: 16, padding: [30, 30] });
+  } else if (first) {
+    let start = null;
+    try { start = JSON.parse(localStorage.getItem('mapView')); } catch (e) {}
+    if (here) map.setView(here, 16); else if (start) map.setView(start.c, start.z); else map.setView([46.6, 2.4], 6);
+  }
 }
 
 let msg = '';
@@ -93,7 +110,7 @@ function popup(i) {
 }
 
 function clusters(vis, z) {
-  const cell = 92, groups = new Map();
+  const cell = 110, groups = new Map();
   for (const i of vis) {
     const e = H.E[i];
     const p = map.project([e[4] / 1e5, e[5] / 1e5], z);
@@ -130,19 +147,18 @@ function locate() {
 async function saveArea() {
   const b = map.getBounds(), z0 = Math.max(map.getZoom(), 12);
   const tiles = [];
-  for (let z = z0; z <= Math.min(17, z0 + 3); z++) {
+  for (let z = z0; z <= Math.min(17, z0 + 2); z++) {
     const a = map.project(b.getNorthWest(), z).divideBy(256).floor(), c = map.project(b.getSouthEast(), z).divideBy(256).floor();
     for (let x = a.x; x <= c.x; x++) for (let y = a.y; y <= c.y; y++) tiles.push([z, x, y]);
   }
-  if (tiles.length > 600) return note('Zone trop grande : zoome un peu (un quartier ou une petite ville à la fois).');
-  const dpr = (window.devicePixelRatio || 1) > 1 ? '@2x' : '';
+  if (tiles.length > 200) return note('Zone trop grande : zoome un peu (un quartier ou une petite ville à la fois).');
   let done = 0, fail = 0;
-  const cache = await caches.open('tiles-v1');
+  const cache = await caches.open('tiles-v2');
   const queue = tiles.slice();
   async function worker() {
     while (queue.length) {
       const [z, x, y] = queue.shift();
-      const url = `https://${'abcd'[(x + y) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}${dpr}.png`;
+      const url = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
       try {
         if (!(await cache.match(url))) { const r = await fetch(url, { mode: 'no-cors' }); await cache.put(url, r); }
         done++;
@@ -150,12 +166,12 @@ async function saveArea() {
       note(`Enregistrement de la zone… ${done + fail}/${tiles.length}`);
     }
   }
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await Promise.all([worker(), worker()]);
   note(fail ? `Zone enregistrée en partie (${done}/${tiles.length}). Réessaie avec du réseau.` : 'Zone enregistrée : son fond de carte marchera sans réseau.');
 }
 
 window.HRmap = {
-  open() { if (!map) init(); else { setHeader(); map.invalidateSize(); draw(); } },
+  open() { if (!map) init(); else { setHeader(); map.invalidateSize(); center(false); draw(); } },
   refresh() { draw(); }
 };
 addEventListener('online', () => { tilesFailed = 0; note(); });

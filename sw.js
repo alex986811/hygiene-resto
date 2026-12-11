@@ -1,5 +1,5 @@
-const SHELL = 'shell-v3';
-const TILES = 'tiles-v1';
+const SHELL = 'shell-v4';
+const TILES = 'tiles-v2';
 const DATA = 'data-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'map.js', 'lib/leaflet.js', 'lib/leaflet.css'];
 
@@ -13,7 +13,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
-  if (url.hostname.endsWith('basemaps.cartocdn.com')) { e.respondWith(tile(e.request)); return; }
+  if (url.hostname === 'tile.openstreetmap.org') { e.respondWith(tile(e.request)); return; }
   if (url.origin !== location.origin) return;
   const path = url.pathname.split('/').pop();
 
