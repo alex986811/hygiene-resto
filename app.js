@@ -51,7 +51,15 @@ let favs = store.get('favs', []), recent = store.get('recent', []);
 
 // ---------- loading ----------
 async function load() {
-  if ('serviceWorker' in navigator) { try { await navigator.serviceWorker.register('sw.js'); } catch (e) {} }
+  if ('serviceWorker' in navigator) {
+    try {
+      const had = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded) { reloaded = true; location.reload(); } });
+      const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+      reg.update().catch(() => {});
+    } catch (e) {}
+  }
   let res = null, cache = null;
   try { cache = await caches.open('data-v1'); res = await cache.match('data.json'); } catch (e) {}
   if (!res) {

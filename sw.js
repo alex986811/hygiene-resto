@@ -1,4 +1,4 @@
-const SHELL = 'shell-v2';
+const SHELL = 'shell-v3';
 const TILES = 'tiles-v1';
 const DATA = 'data-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'map.js', 'lib/leaflet.js', 'lib/leaflet.css'];
@@ -36,11 +36,13 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // app shell: answer from cache at once, refresh in the background
+  // app shell: network first (so updates show at once), cache when offline or slow
   e.respondWith(caches.open(SHELL).then(async c => {
-    const hit = await c.match(e.request, { ignoreSearch: true }) || (e.request.mode === 'navigate' ? await c.match('index.html') : null);
-    const net = fetch(e.request).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; }).catch(() => hit);
-    return hit || net;
+    const cached = () => c.match(e.request, { ignoreSearch: true }).then(h => h || (e.request.mode === 'navigate' ? c.match('index.html') : null));
+    const net = fetch(e.request, { cache: 'no-cache' }).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; });
+    const slow = new Promise(ok => setTimeout(ok, 4000)).then(cached);
+    try { return await Promise.race([net, slow.then(h => h || net)]); }
+    catch (err) { return (await cached()) || Response.error(); }
   }));
 });
 

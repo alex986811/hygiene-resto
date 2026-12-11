@@ -98,3 +98,4 @@ body.onmap main{max-width:none;padding:0}
 .leaflet-popup-content{margin:12px 14px;font:14px/1.4 system-ui,sans-serif}
 .leaflet-container{font:inherit}
 .leaflet-control-attribution{font-size:11px!important;line-height:1.4}
+.icon.labeled{width:auto;padding:0 12px;border-radius:22px;display:inline-flex;gap:6px;font-weight:700;font-size:15px;background:#24382e}
