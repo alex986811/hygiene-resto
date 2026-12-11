@@ -22,6 +22,7 @@ function init() {
   $('#mapSave').onclick = saveArea;
 
   center(true);
+  initSearch();
   draw();
   map.on('moveend', () => { try { localStorage.setItem('mapView', JSON.stringify({ c: map.getCenter(), z: map.getZoom() })); } catch (e) {} });
 }
@@ -77,6 +78,8 @@ function visible() {
   return out;
 }
 
+// level shown on the dot: latest inspection, or the worst one ever recorded
+const lvl = e => H.colorMode() === 'worst' ? e[7].reduce((m, x) => Math.max(m, x[1]), 0) : e[7][0][1];
 function draw() {
   if (!map) return;
   layer.clearLayers();
@@ -90,10 +93,10 @@ function draw() {
 function points(vis, z) {
   const r = z >= 17 ? 9 : z >= 15 ? 7 : 5;
   // draw worst levels last so they stay on top
-  vis.sort((a, b) => H.E[a][7][0][1] - H.E[b][7][0][1]);
+  vis.sort((a, b) => lvl(H.E[a]) - lvl(H.E[b]));
   for (const i of vis) {
-    const e = H.E[i], l = e[7][0][1];
-    const old = H.todayN() - e[7][0][0] > 730;
+    const e = H.E[i], l = lvl(e);
+    const old = H.colorMode() !== 'worst' && H.todayN() - e[7][0][0] > 730;
     const ll = [e[4] / 1e5, e[5] / 1e5];
     L.circleMarker(ll, { radius: r, color: '#fff', weight: 1.5, fillColor: H.COL[l], fillOpacity: old ? 0.45 : 0.95 })
       .on('click', () => L.popup({ maxWidth: 260 }).setLatLng(ll).setContent(popup(i)).openOn(map))
@@ -104,9 +107,11 @@ function points(vis, z) {
 function popup(i) {
   const e = H.E[i], h = e[7], l = h[0][1];
   const hist = h.length > 1 ? `<small>${h.length} contrôles depuis ${H.fmtShort(h[h.length - 1][0])}</small><br>` : '';
+  const w = h.reduce((m, x) => (x[1] > m[1] ? x : m), h[0]);
+  const worst = w[1] > l ? `<div class="lvl"><i style="background:${H.COL[w[1]]}"></i>Pire note : ${H.esc(H.LVs[w[1]])} (${H.esc(H.fmtShort(w[0]))})</div>` : '';
   return `<div class="pop"><b>${H.esc(e[0])}</b><small>${H.esc(e[1] || '')} ${H.esc(H.coms[e[3]] || '')}</small>
     <div class="lvl"><i style="background:${H.COL[l]}"></i>${H.esc(H.LV[l])}</div>
-    <small>Contrôle du ${H.esc(H.fmt(h[0][0]))}</small><br>${hist}<a href="#e${i}">Voir la fiche et l'historique</a></div>`;
+    <small>Contrôle du ${H.esc(H.fmt(h[0][0]))}</small>${worst}<br>${hist}<a href="#e${i}">Voir la fiche et l'historique</a></div>`;
 }
 
 function clusters(vis, z) {
@@ -117,7 +122,7 @@ function clusters(vis, z) {
     const k = Math.floor(p.x / cell) + ':' + Math.floor(p.y / cell);
     let g = groups.get(k);
     if (!g) { g = { n: 0, la: 0, lo: 0, c: [0, 0, 0, 0, 0] }; groups.set(k, g); }
-    g.n++; g.la += e[4]; g.lo += e[5]; g.c[e[7][0][1]]++;
+    g.n++; g.la += e[4]; g.lo += e[5]; g.c[lvl(e)]++;
   }
   for (const g of groups.values()) {
     const ll = [g.la / g.n / 1e5, g.lo / g.n / 1e5];
@@ -168,6 +173,68 @@ async function saveArea() {
   }
   await Promise.all([worker(), worker()]);
   note(fail ? `Zone enregistrée en partie (${done}/${tiles.length}). Réessaie avec du réseau.` : 'Zone enregistrée : son fond de carte marchera sans réseau.');
+}
+
+// ---------- search inside the map ----------
+let mqT, mqSeq = 0, sugg = [];
+function pinAt(ll) {
+  if (pin) pin.remove();
+  pin = L.marker(ll, { icon: L.divIcon({ className: 'cluIcon', html: '<div class="pin"></div>', iconSize: [0, 0] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
+}
+function goTo(s) {
+  $('#sugg').hidden = true; $('#mq').blur();
+  if (s.i !== undefined) {
+    const e = H.E[s.i], ll = [e[4] / 1e5, e[5] / 1e5];
+    map.setView(ll, 18);
+    setTimeout(() => L.popup({ maxWidth: 260 }).setLatLng(ll).setContent(popup(s.i)).openOn(map), 350);
+  } else {
+    map.setView(s.ll, s.type === 'municipality' ? 14 : s.type === 'street' ? 16 : 18);
+    pinAt(s.ll);
+  }
+  lastCtx = ctxKey();
+}
+function renderSugg() {
+  const box = $('#sugg');
+  if (!sugg.length) { box.hidden = !$('#mq').value.trim(); box.innerHTML = '<div class="hd">Aucun résultat</div>'; return; }
+  let html = '', prev = '';
+  sugg.forEach((s, j) => {
+    const sec = s.i !== undefined ? 'Établissements' : 'Adresses et lieux';
+    if (sec !== prev) { html += `<div class="hd">${sec}</div>`; prev = sec; }
+    if (s.i !== undefined) {
+      const e = H.E[s.i], l = e[7][0][1];
+      html += `<button data-j="${j}"><span class="ic" style="background:${H.COL[l]}"></span><span class="tx"><b>${H.esc(e[0])}</b><small>${H.esc((e[1] ? e[1] + ', ' : '') + (H.coms[e[3]] || ''))}</small></span></button>`;
+    } else {
+      html += `<button data-j="${j}"><span class="ic">📍</span><span class="tx"><b>${H.esc(s.label)}</b><small>${s.online ? 'Base Adresse Nationale' : 'Position estimée (hors ligne)'}</small></span></button>`;
+    }
+  });
+  box.innerHTML = html; box.hidden = false;
+}
+async function mapSearch() {
+  const raw = $('#mq').value, seq = ++mqSeq;
+  $('#mqx').hidden = !raw;
+  if (!H.words(raw).length) { sugg = []; $('#sugg').hidden = true; return; }
+  const c = map.getCenter();
+  const r = H.rank(raw, { near: [c.lat, c.lng] });
+  const local = r.addrLike ? H.streetGuess(raw, r.out) : null;
+  const est = r.out.slice(0, r.exactN || 5).filter(x => {
+    const e = H.E[x[1]]; if (!e[4]) return false;
+    return !local || H.dist(local.ll[0], local.ll[1], e[4] / 1e5, e[5] / 1e5) < 1;
+  }).slice(0, 5).map(x => ({ i: x[1] }));
+  sugg = (local ? [{ ll: local.ll, label: local.label, online: false }] : []).concat(est);
+  renderSugg();
+  const geo = await H.geocode(raw, [c.lat, c.lng], 4);
+  if (seq !== mqSeq || !geo.length) return;
+  sugg = geo.map(g => ({ ...g, online: true })).concat(est);
+  if (!r.addrLike && est.length && r.out[0][2]) sugg = est.concat(geo.map(g => ({ ...g, online: true }))); // name match first
+  renderSugg();
+}
+function initSearch() {
+  $('#mq').oninput = () => { clearTimeout(mqT); mqT = setTimeout(mapSearch, 220); };
+  $('#mq').onkeydown = ev => { if (ev.key === 'Enter') { clearTimeout(mqT); mapSearch().then(() => { if (sugg[0]) goTo(sugg[0]); }); } if (ev.key === 'Escape') $('#sugg').hidden = true; };
+  $('#mq').onfocus = () => { if (sugg.length && $('#mq').value) $('#sugg').hidden = false; };
+  $('#mqx').onclick = () => { $('#mq').value = ''; $('#mqx').hidden = true; sugg = []; $('#sugg').hidden = true; if (pin) { pin.remove(); pin = null; } $('#mq').focus(); };
+  $('#sugg').onclick = ev => { const b = ev.target.closest('button'); if (b) goTo(sugg[+b.dataset.j]); };
+  map.on('click', () => { $('#sugg').hidden = true; });
 }
 
 window.HRmap = {

@@ -44,6 +44,10 @@
     </button>
   </div>
   <div id="filters" class="scroll">
+    <select id="colorMode" aria-label="Couleur des pastilles" hidden>
+      <option value="cur">Pastilles : note actuelle</option>
+      <option value="worst">Pastilles : pire note eue</option>
+    </select>
     <select id="type" aria-label="Type d'établissement">
       <option value="">Tous les types</option>
       <option value="resto">Restaurants</option>
@@ -86,6 +90,13 @@
 
   <section id="map" hidden>
     <div id="mapc"></div>
+    <div id="mapSearch">
+      <div class="mqwrap">
+        <input id="mq" type="search" placeholder="Aller à une adresse, une ville, un resto…" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+        <button id="mqx" aria-label="Effacer" hidden><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+      </div>
+      <div id="sugg" hidden></div>
+    </div>
     <div id="mapUi">
       <p id="mapNote"></p>
       <div class="mapBtns">
@@ -108,9 +119,9 @@
       <div><span class="badge l4"></span><b>À corriger de manière urgente</b> : non-conformités graves, pouvant mener à une fermeture administrative.</div>
     </div>
     <h2>La carte</h2>
-    <p>Chaque point est un établissement, coloré selon son dernier contrôle. Un point pâle veut dire que ce contrôle date de plus de 2 ans. Quand on dézoome, les points se regroupent : la petite barre sous chaque groupe montre la part de chaque niveau. Les points marchent toujours sans réseau. Le fond de carte, lui, n'est disponible hors ligne que sur les zones déjà affichées, ou gardées avec le bouton « Garder la zone hors ligne ».</p>
+    <p>Chaque point est un établissement, coloré selon son dernier contrôle. Un point pâle veut dire que ce contrôle date de plus de 2 ans. Quand on dézoome, les points se regroupent : la petite barre sous chaque groupe montre la part de chaque niveau. Le menu « Pastilles » permet de colorer chaque point selon sa note actuelle ou selon la pire note qu'il a eue dans tout l'historique. La barre en haut de la carte trouve une adresse, une ville ou un établissement et centre la carte dessus. Les points marchent toujours sans réseau. Le fond de carte, lui, n'est disponible hors ligne que sur les zones déjà affichées, ou gardées avec le bouton « Garder la zone hors ligne ».</p>
     <h2>La recherche</h2>
-    <p>Tape un nom, un type de commerce, une rue ou une ville, dans n'importe quel ordre. Les fautes de frappe, les accents, les abréviations (st, bd, av…) et les mots collés sont tolérés. Si tu tapes une adresse (« 12 rue… »), l'appli montre les établissements autour, du plus proche au plus loin. Avec du réseau, l'adresse exacte est trouvée grâce à la Base Adresse Nationale ; sans réseau, elle est estimée d'après les établissements de la rue.</p>
+    <p>Tape un nom, un type de commerce, une rue ou une ville, dans n'importe quel ordre. Les fautes de frappe, les mots qui se prononcent pareil, les accents, les abréviations (st, bd, av, mcdo…) et les mots collés sont tolérés. Les mots rares comptent plus que les mots courants, les mots trouvés sont surlignés, et à pertinence égale les établissements les plus proches de toi passent devant (si tu as utilisé « Autour de moi »). Si tu tapes une adresse (« 12 rue… »), l'appli montre les établissements autour, du plus proche au plus loin. Avec du réseau, l'adresse exacte est trouvée grâce à la Base Adresse Nationale ; sans réseau, elle est estimée d'après les établissements de la rue.</p>
     <p>Le menu « Note actuelle / Note déjà eue » change le sens des filtres de niveau : en mode historique, « À corriger » montre tous les établissements qui ont eu cette note au moins une fois.</p>
     <h2>Jusqu'où remonte l'historique</h2>
     <p>L'État ne publie que le <b>dernier contrôle</b> de chaque établissement, et seulement pendant <b>un an</b>. Pour reconstituer l'historique, j'ai fusionné toutes les copies archivées que j'ai pu trouver :</p>

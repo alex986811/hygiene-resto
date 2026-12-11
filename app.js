@@ -7,7 +7,7 @@ const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août'
 const EPOCH = Date.UTC(2000, 0, 1);
 const PAGE = 60;
 let D = null, E = [], cat = [], acts = [], coms = [];
-let results = [], shown = 0, mode = 'search', here = null, levelFilter = new Set(), typeFilter = '', histMode = false;
+let results = [], shown = 0, mode = 'search', here = null, levelFilter = new Set(), typeFilter = '', histMode = false, colorMode = 'cur';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -94,11 +94,13 @@ async function load() {
     if (!c) { c = catOf(e[7][0].slice(2).map(a => acts[a]).join('|')); catCache.set(k, c); }
     cat[i] = c;
   }
-  $('#loadMsg').textContent = 'Préparation de la recherche…';
-  await new Promise(r => setTimeout(r, 30));
-  buildIndex();
   $('#loading').hidden = true;
-  $('#q').disabled = false;
+  $('#q').placeholder = 'Préparation de la recherche…';
+  setTimeout(() => {
+    buildIndex();
+    $('#q').disabled = false; $('#q').placeholder = 'Nom, adresse, ville…';
+    if ($('#q').value) search();
+  }, 50);
   $('#aboutStats').textContent = `${E.length.toLocaleString('fr-FR')} établissements, ${D.meta.inspections.toLocaleString('fr-FR')} contrôles, du ${fmt(Math.round((Date.parse(D.meta.from) - EPOCH) / 864e5))} au ${fmt(Math.round((Date.parse(D.meta.to) - EPOCH) / 864e5))}. Données préparées le ${D.meta.generated}.`;
   route();
   checkUpdate(false);
@@ -109,11 +111,12 @@ const ABBR = { st: 'saint', ste: 'sainte', sts: 'saints', bd: 'boulevard', bld: 
 const STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'a', 'au', 'aux', 'en', 'sur', 'chez', 'the', 'er', 'e', 'eme', 's']);
 const STREET = new Set(['rue', 'avenue', 'boulevard', 'place', 'quai', 'chemin', 'route', 'cours', 'allee', 'impasse', 'faubourg', 'square', 'passage', 'promenade', 'esplanade', 'parvis', 'voie', 'sentier', 'rond', 'galerie', 'mail', 'villa', 'cite', 'hameau', 'lieu']);
 const canon = w => (w in ABBR ? ABBR[w] : w);
-const words = s => norm(s).split(' ').filter(Boolean).map(canon).filter(Boolean);
-let VOC = [], vocId = new Map(), W, WS, WN, WA, WC; // word ids per establishment, with field boundaries
+const words = s => { const r = []; for (const w of norm(s).split(' ')) { if (!w) continue; const c = canon(w); if (c) r.push(c); } return r; };
+let VOC = [], vocId = new Map(), W, WS, WN, WA, WC, P, PS, IDF, PHON; // word ids per establishment, with field boundaries
 function buildIndex() {
   const ids = [], starts = new Int32Array(E.length + 1), nameEnd = new Int32Array(E.length), addrEnd = new Int32Array(E.length), cityEnd = new Int32Array(E.length);
   const actWords = acts.map(a => [...new Set(words(a.replace(/\|/g, ' ')))]);
+  const cityCache = new Map();
   const id = w => { let k = vocId.get(w); if (k === undefined) { k = VOC.length; VOC.push(w); vocId.set(w, k); } return k; };
   for (let i = 0; i < E.length; i++) {
     const e = E[i];
@@ -122,13 +125,32 @@ function buildIndex() {
     nameEnd[i] = ids.length;
     for (const w of words(e[1])) ids.push(id(w));
     addrEnd[i] = ids.length;
-    for (const w of words(coms[e[3]] + ' ' + e[2])) ids.push(id(w));
+    const ck = e[3] + '|' + e[2];
+    let cw = cityCache.get(ck); if (!cw) cityCache.set(ck, cw = words(coms[e[3]] + ' ' + e[2]).map(id));
+    for (const w of cw) ids.push(w);
     cityEnd[i] = ids.length;
     const seen = new Set();
-    for (const a of e[7][0].slice(2)) for (const w of actWords[a]) if (!seen.has(w)) { seen.add(w); ids.push(id(w)); }
+    const h0 = e[7][0];
+    if (h0.length === 3) for (const w of actWords[h0[2]]) ids.push(id(w));
+    else for (let a = 2; a < h0.length; a++) for (const w of actWords[h0[a]]) if (!seen.has(w)) { seen.add(w); ids.push(id(w)); }
   }
   starts[E.length] = ids.length;
   W = Int32Array.from(ids); WS = starts; WN = nameEnd; WA = addrEnd; WC = cityEnd;
+  // inverted index: vocabulary word -> establishments containing it
+  const cnt = new Int32Array(VOC.length + 1), last = new Int32Array(VOC.length).fill(-1);
+  for (let i = 0; i < E.length; i++) for (let k = WS[i]; k < WS[i + 1]; k++) { const w = W[k]; if (last[w] !== i) { last[w] = i; cnt[w + 1]++; } }
+  for (let w = 0; w < VOC.length; w++) cnt[w + 1] += cnt[w];
+  PS = cnt; P = new Int32Array(cnt[VOC.length]);
+  const fill = PS.slice(0, VOC.length); last.fill(-1);
+  for (let i = 0; i < E.length; i++) for (let k = WS[i]; k < WS[i + 1]; k++) { const w = W[k]; if (last[w] !== i) { last[w] = i; P[fill[w]++] = i; } }
+  // rare words weigh more than common ones ("restaurant", "rue", "paris")
+  IDF = new Float32Array(VOC.length); const lmax = Math.log(1 + E.length);
+  for (let w = 0; w < VOC.length; w++) IDF[w] = 0.55 + 0.45 * Math.log(1 + E.length / Math.max(1, PS[w + 1] - PS[w])) / lmax;
+  PHON = null;
+}
+function buildPhon() {
+  PHON = new Map();
+  for (let w = 0; w < VOC.length; w++) { const v = VOC[w]; if (v.length < 4 || /\d/.test(v)) continue; const k = phon(v); let a = PHON.get(k); if (!a) PHON.set(k, a = []); a.push(w); }
 }
 // bounded Damerau-Levenshtein
 function lev(a, b, max) {
@@ -147,24 +169,33 @@ function lev(a, b, max) {
   }
   return p[lb];
 }
+// rough French phonetic key: "boulanjerie" ~ "boulangerie", "kebabb" ~ "kebab"
+function phon(w) {
+  return w.replace(/ph/g, 'f').replace(/qu|ck|c(?=[aou])|q/g, 'k').replace(/g(?=[ei])/g, 'j').replace(/c(?=[eiy])/g, 's').replace(/y/g, 'i')
+    .replace(/(ai|ei)/g, 'e').replace(/(eau|au)/g, 'o').replace(/h/g, '').replace(/(.)\1+/g, '$1').replace(/e?[sxtdz]?$/, '');
+}
 const tokCache = new Map();
-// returns Map vocabId -> quality (3 exact, 2 prefix, 1 fuzzy)
+// returns a Float32Array vocabId -> quality (3 exact, 2 prefix, ~1 typo/sound-alike), with .ids and .cost (number of postings)
 function matchTok(t, last) {
   const key = t + (last ? '*' : '');
   if (tokCache.has(key)) return tokCache.get(key);
-  const m = new Float32Array(VOC.length); let n = 0;
-  const set = (k, v) => { if (!m[k]) n++; m[k] = Math.max(m[k], v); };
+  const m = new Float32Array(VOC.length), ids = [];
+  const set = (k, v) => { if (!m[k]) ids.push(k); if (v > m[k]) m[k] = v; };
   const maxd = t.length >= 8 ? 2 : t.length >= 4 || LOOSE.has(t) ? 1 : 0;
   const isNum = /^\d+$/.test(t);
   for (let k = 0; k < VOC.length; k++) {
     const w = VOC[k];
     if (w === t) { set(k, 3); continue; }
-    if (w.startsWith(t) && (last || t.length >= 3 || isNum)) { set(k, isNum && t.length < 5 && w.length === 5 ? 0.5 : 2); continue; }
+    if (w.startsWith(t) && (last || t.length >= 3 || isNum)) { set(k, isNum && t.length < 5 && w.length === 5 ? 0.5 : 2 - Math.min(0.6, (w.length - t.length) * 0.05)); continue; }
     if (!maxd || isNum || w[0] !== t[0] && w[1] !== t[1]) continue;
-    if (lev(t, w, maxd) <= maxd) { set(k, 1); continue; }
+    const d = lev(t, w, maxd);
+    if (d <= maxd) { set(k, d === 1 ? 1.2 : 0.9); continue; }
     if (last && t.length >= 5 && w.length > t.length && lev(t, w.slice(0, t.length), 1) <= 1) set(k, 0.8);
   }
-  if (tokCache.size > 30) tokCache.clear();
+  if (t.length >= 4 && !isNum) { if (!PHON) buildPhon(); const pk = phon(t); for (const k of PHON.get(pk) || []) set(k, 1.1); }
+  let cost = 0; for (const k of ids) cost += PS[k + 1] - PS[k];
+  m.ids = ids; m.cost = cost;
+  if (tokCache.size > 40) tokCache.clear();
   tokCache.set(key, m);
   return m;
 }
@@ -180,14 +211,11 @@ function passes(i) {
 // glued words ("burgerking", "burgerkig") become two words when the whole has no direct match
 function expand(t) {
   if (t.length < 6 || vocId.has(t)) return [t];
-  let fuzzy2 = false;
   for (let k = 0; k < VOC.length; k++) {
     const w = VOC[k];
     if (w.startsWith(t)) return [t];
     if (w[0] !== t[0] && w[1] !== t[1]) continue;
-    const d = lev(t, w, 2);
-    if (d <= 1) return [t];
-    if (d === 2 && t.length >= 8) fuzzy2 = true;
+    if (lev(t, w, 1) <= 1) return [t];
   }
   for (let p = t.length - 3; p >= 3; p--) {
     const l = t.slice(0, p), r = t.slice(p);
@@ -197,25 +225,33 @@ function expand(t) {
       if (w[0] === r[0] && (w === r || w.startsWith(r) || lev(r, w, 1) <= 1)) { LOOSE.add(r); return [l, r]; }
     }
   }
-  return [t]; // fuzzy2 (two typos) stays a single word when no split works
+  return [t];
 }
 const LOOSE = new Set();
-let searchSeq = 0;
-function search() {
-  const raw = $('#q').value;
-  $('#qx').hidden = !raw;
+let MARK = null, lastMt = [];
+function candidates(lists) {
+  if (!MARK || MARK.length !== E.length) MARK = new Uint8Array(E.length);
+  const out = [];
+  for (const m of lists) for (const k of m.ids) for (let p = PS[k]; p < PS[k + 1]; p++) { const i = P[p]; if (!MARK[i]) { MARK[i] = 1; out.push(i); } }
+  for (const i of out) MARK[i] = 0;
+  return out;
+}
+// core ranking, shared by the list and the map search
+function rank(raw, opt = {}) {
   let toks = words(raw);
-  if (!toks.length) { mode = 'home'; $('#anchor').hidden = true; return showHome(); }
-  mode = 'search';
   const kept = toks.filter(t => !STOP.has(t));
   if (kept.length) toks = kept;
   toks = toks.flatMap(expand);
+  if (!toks.length) return { out: [], exactN: 0, toks };
   const lastTyped = !/\s$/.test(raw);
   const mt = toks.map((t, j) => matchTok(t, lastTyped && j === toks.length - 1));
+  lastMt = mt;
   const need = toks.length;
-  const run = allowMiss => {
+  const near = opt.near || here;
+  const byCost = mt.slice().sort((a, b) => a.cost - b.cost);
+  const run = (allowMiss, cand) => {
     const out = [];
-    for (let i = 0; i < E.length; i++) {
+    for (const i of cand) {
       if (!passes(i)) continue;
       let sc = 0, miss = 0, nameHits = 0, addrHits = 0;
       const s0 = WS[i], s1 = WS[i + 1], n1 = WN[i], a1 = WA[i], c1 = WC[i];
@@ -223,33 +259,63 @@ function search() {
         const m = mt[j]; let best = 0, field = 0;
         for (let k = s0; k < s1; k++) {
           const q = m[W[k]];
-          if (q) { const f = k < n1 ? 3 : k < a1 ? 1.6 : k < c1 ? 3 : 1.2; if (q * f > best) { best = q * f; field = k < n1 ? 1 : k < a1 ? 2 : k < c1 ? 3 : 4; } }
+          if (q) { const f = (k < n1 ? 3 : k < a1 ? 1.6 : k < c1 ? 3 : 1.2) * IDF[W[k]]; if (q * f > best) { best = q * f; field = k < n1 ? 1 : k < a1 ? 2 : k < c1 ? 3 : 4; } }
         }
         if (!best) { if (++miss > allowMiss) break; continue; }
         sc += best; if (field === 1) nameHits++; else if (field === 2) addrHits++;
       }
       if (miss > allowMiss) continue;
-      // name starting with the query, and freshness, as tie-breakers
-      if (nameHits && mt[0][W[s0]]) sc += 2;
+      if (nameHits && mt[0][W[s0]]) sc += 2;                // name starts with the first word
+      if (nameHits === need && WN[i] - s0 === need) sc += 2; // name is exactly the query
       if (cat[i].has('resto')) sc += 0.5;
+      if (near && E[i][4]) sc += 2.5 * Math.exp(-dist(near[0], near[1], E[i][4] / 1e5, E[i][5] / 1e5) / 8);
       out.push([sc - miss * 4, i, nameHits, addrHits]);
     }
     return out;
   };
-  let out = run(0), approx = false;
+  let out = run(0, candidates([byCost[0]])), approx = false;
   const exactN = out.length;
   if (out.length < 3 && need >= 2) {
     const have = new Set(out.map(x => x[1]));
-    const more = run(1).filter(x => !have.has(x[1]));
+    const more = run(1, candidates(byCost.slice(0, 2))).filter(x => !have.has(x[1]));
     if (more.length) { approx = !out.length; out = out.concat(more.map(x => (x[0] -= 1000, x))); }
   }
   out.sort((a, b) => b[0] - a[0] || E[b[1]][7][0][0] - E[a[1]][7][0][0]);
-  results = out.map(x => x[1]); results.dist = null; shown = 0;
-  // address search: best hits matched on the street, not on the name
-  const top = out.slice(0, 5);
   const streetWord = toks.some(t => STREET.has(t)) || /^\s*\d+\s*(bis|ter)?\s+\D/.test(raw.toLowerCase());
-  const addrLike = streetWord && top.some(x => x[3] > 0);
-  $('#status').textContent = !out.length ? '' : approx ? `Pas de résultat exact. Résultats approchés (un des mots ne correspond pas) :` : `${exactN.toLocaleString('fr-FR')} résultat${exactN > 1 ? 's' : ''}${out.length > exactN ? ', puis des résultats approchés' : ''}`;
+  const addrLike = streetWord && out.slice(0, 5).some(x => x[3] > 0);
+  return { out, exactN, approx, toks, addrLike };
+}
+// local guess of an address position from the establishments of that street
+function streetGuess(raw, out) {
+  const num = (raw.match(/^\s*(\d+)/) || [])[1];
+  const best = out.find(x => x[3] > 0 && E[x[1]][4] && num && norm(E[x[1]][1]).startsWith(num + ' ')) || out.find(x => x[3] > 0 && E[x[1]][4]);
+  if (!best) return null;
+  const e = E[best[1]];
+  return { ll: [e[4] / 1e5, e[5] / 1e5], label: (num && !norm(e[1]).startsWith(num + ' ') ? '' : '') + e[1] + ', ' + coms[e[3]] };
+}
+// online: national address database (Base Adresse Nationale)
+async function geocode(raw, near, limit = 1) {
+  if (!navigator.onLine) return [];
+  try {
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 3000);
+    const r = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(raw)}&limit=${limit}&autocomplete=1${near ? `&lat=${near[0]}&lon=${near[1]}` : ''}`, { signal: ctl.signal });
+    const j = await r.json();
+    return (j.features || []).filter(f => f.properties.score > 0.4).map(f => ({ ll: [f.geometry.coordinates[1], f.geometry.coordinates[0]], label: f.properties.label, type: f.properties.type }));
+  } catch (e) { return []; }
+}
+function remember(raw) {
+  raw = raw.trim(); if (raw.length < 2) return;
+  let r = store.get('searches', []); r = [raw, ...r.filter(x => x.toLowerCase() !== raw.toLowerCase())].slice(0, 8); store.set('searches', r);
+}
+let searchSeq = 0;
+function search() {
+  const raw = $('#q').value;
+  $('#qx').hidden = !raw;
+  if (!words(raw).length) { mode = 'home'; $('#anchor').hidden = true; return showHome(); }
+  mode = 'search';
+  const { out, exactN, approx, addrLike } = rank(raw);
+  results = out.map(x => x[1]); results.dist = null; shown = 0;
+  $('#status').textContent = !out.length ? '' : approx ? `Pas de résultat exact. Résultats approchés (un des mots ne correspond pas) :` : `${exactN.toLocaleString('fr-FR')} résultat${exactN > 1 ? 's' : ''}${out.length > exactN ? ', puis des résultats approchés' : ''}${here ? ' · les plus proches de toi d\'abord à pertinence égale' : ''}`;
   $('#list').innerHTML = '';
   $('#empty').hidden = !!out.length;
   $('#empty').textContent = 'Aucun établissement trouvé. Vérifie l\'orthographe ou essaie avec moins de mots, par exemple juste le nom et la ville.';
@@ -260,28 +326,11 @@ function search() {
 // ---------- address search: show what's around ----------
 let anchor = null;
 async function addressMode(raw, out, seq) {
-  // local guess: best street match, preferring the house number typed
-  const num = (raw.match(/^\s*(\d+)/) || [])[1];
-  let best = out.find(x => x[2] === 0 && x[3] > 0 && E[x[1]][4] && num && norm(E[x[1]][1]).startsWith(num + ' ')) || out.find(x => x[3] > 0 && E[x[1]][4]);
-  let label = best ? (E[best[1]][1] + ', ' + coms[E[best[1]][3]]) : raw;
-  let ll = best ? [E[best[1]][4] / 1e5, E[best[1]][5] / 1e5] : null;
-  let precise = false;
-  showAround(ll, label, out, false);
-  // online: ask the national address database for the exact spot
-  if (navigator.onLine) {
-    try {
-      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 3000);
-      const near = ll ? `&lat=${ll[0]}&lon=${ll[1]}` : '';
-      const r = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(raw)}&limit=1${near}`, { signal: ctl.signal });
-      const j = await r.json();
-      const f = j.features && j.features[0];
-      if (seq !== searchSeq) return;
-      if (f && f.properties.score > 0.45 && (!ll || dist(ll[0], ll[1], f.geometry.coordinates[1], f.geometry.coordinates[0]) < 30)) {
-        ll = [f.geometry.coordinates[1], f.geometry.coordinates[0]]; label = f.properties.label; precise = true;
-        showAround(ll, label, out, precise);
-      }
-    } catch (e) {}
-  }
+  const g = streetGuess(raw, out);
+  showAround(g && g.ll, g ? g.label : raw, out, false);
+  const [f] = await geocode(raw, g && g.ll);
+  if (seq !== searchSeq || !f) return;
+  if (!g || dist(g.ll[0], g.ll[1], f.ll[0], f.ll[1]) < 30) showAround(f.ll, f.label, out, true);
 }
 function showAround(ll, label, out, precise) {
   if (!ll) { renderMore(); return; }
@@ -338,6 +387,15 @@ function runNearby() {
   $('#empty').hidden = true;
   renderMore();
 }
+// highlight the words that matched the search
+function hl(text) {
+  const t = String(text || '');
+  if (mode !== 'search' || !lastMt.length) return esc(t);
+  return t.split(/([^A-Za-zÀ-ÿ0-9]+)/).map(p => {
+    const w = canon(norm(p)); const k = w && vocId.get(w);
+    return k !== undefined && w && lastMt.some(m => m[k] >= 0.8) ? `<mark>${esc(p)}</mark>` : esc(p);
+  }).join('');
+}
 function row(i, d) {
   const e = E[i], h = e[7], l = h[0][1];
   const old = todayN() - h[0][0] > 730;
@@ -348,7 +406,7 @@ function row(i, d) {
     const hit = h.find(x => levelFilter.has(x[1]));
     if (hit) past = `<span class="past" style="--c:${COL[hit[1]]}">A eu « ${esc(LVs[hit[1]])} » en ${esc(fmtShort(hit[0]))}</span>`;
   }
-  return `<button class="row" data-i="${i}">${badge(l)}<span class="t"><b>${esc(e[0])}</b><span>${esc(LVs[l])} · ${esc(fmtShort(h[0][0]))}${strip}${old ? ' · ancien' : ''}</span>${past}<span>${esc(e[1] ? e[1] + ', ' : '')}${esc(coms[e[3]] || '')}</span></span><span class="d">${dl}</span></button>`;
+  return `<button class="row" data-i="${i}">${badge(l)}<span class="t"><b>${hl(e[0])}</b><span>${esc(LVs[l])} · ${esc(fmtShort(h[0][0]))}${strip}${old ? ' · ancien' : ''}</span>${past}<span>${e[1] ? hl(e[1]) + ', ' : ''}${hl(coms[e[3]] || '')}</span></span><span class="d">${dl}</span></button>`;
 }
 function renderMore() {
   const part = results.slice(shown, shown + PAGE);
@@ -362,6 +420,8 @@ function showHome() {
   const f = favs.map(k => E.findIndex(e => keyOf(e) === k)).filter(i => i >= 0);
   const r = recent.map(k => E.findIndex(e => keyOf(e) === k)).filter(i => i >= 0 && !f.includes(i)).slice(0, 15);
   let html = '';
+  const rs = store.get('searches', []);
+  if (rs.length) html += '<p class="sect">Recherches récentes</p><div class="recent">' + rs.map(q => `<button class="rq">${esc(q)}</button>`).join('') + '</div>';
   if (f.length) html += '<p class="sect">Favoris</p>' + f.map(i => row(i)).join('');
   if (r.length) html += '<p class="sect">Consultés récemment</p>' + r.map(i => row(i)).join('');
   $('#list').innerHTML = html;
@@ -421,6 +481,7 @@ function show(view) {
   $('#searchRow').hidden = view !== 'home';
   $('#filters').hidden = view !== 'home' && view !== 'map';
   $('#mapBtn').hidden = view !== 'home'; $('#listBtn').hidden = view !== 'map';
+  $('#colorMode').hidden = view !== 'map';
   document.body.classList.toggle('onmap', view === 'map');
   $('#ttl').textContent = view === 'about' ? 'À propos des données' : 'Hygiène resto';
 }
@@ -440,20 +501,26 @@ $('#listBtn').onclick = () => { location.hash = ''; };
 let mapLoading = null;
 function loadScript(src) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.body.appendChild(s); }); }
 async function openMap() {
-  window.HR = { anchor: () => ($('#anchor').hidden || mode !== 'search' ? null : anchor), E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
+  window.HR = { rank, geocode, streetGuess, dist, words, colorMode: () => colorMode, anchor: () => ($('#anchor').hidden || mode !== 'search' ? null : anchor), E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
   try {
     if (!window.L) { mapLoading = mapLoading || loadScript('lib/leaflet.js').then(() => loadScript('map.js')); await mapLoading; }
     window.HRmap.open();
   } catch (e) { $('#mapNote').textContent = 'La carte n\'a pas pu se charger. Recharge l\'appli une fois avec du réseau.'; }
 }
-$('#list').onclick = ev => { const b = ev.target.closest('.row'); if (b) { lastScroll = scrollY; location.hash = 'e' + b.dataset.i; } };
+$('#list').onclick = ev => {
+  const q = ev.target.closest('.rq');
+  if (q) { $('#q').value = q.textContent; search(); return; }
+  const b = ev.target.closest('.row');
+  if (b) { if (mode === 'search') remember($('#q').value); lastScroll = scrollY; location.hash = 'e' + b.dataset.i; }
+};
 $('#more').onclick = renderMore;
 let tm; $('#q').oninput = () => { clearTimeout(tm); tm = setTimeout(search, 180); };
-$('#q').onkeydown = ev => { if (ev.key === 'Enter') { clearTimeout(tm); search(); $('#q').blur(); } };
+$('#q').onkeydown = ev => { if (ev.key === 'Enter') { clearTimeout(tm); search(); remember($('#q').value); $('#q').blur(); } };
 $('#near').onclick = () => { if (E.length) nearby(); };
 const rerun = () => { if (!E.length) return; if (!$('#map').hidden && window.HRmap) return window.HRmap.refresh(); if (mode === 'near' && here) runNearby(); else if ($('#q').value) search(); else showHome(); };
 $('#type').onchange = () => { typeFilter = $('#type').value; rerun(); };
 $('#lvMode').onchange = () => { histMode = $('#lvMode').value === 'hist'; rerun(); };
+$('#colorMode').onchange = () => { colorMode = $('#colorMode').value; if (window.HRmap) window.HRmap.refresh(); };
 $('#qx').onclick = () => { $('#q').value = ''; $('#qx').hidden = true; $('#anchor').hidden = true; search(); $('#q').focus(); };
 $('#anchorMap').onclick = () => { location.hash = 'carte'; };
 for (const c of document.querySelectorAll('.chip')) {

@@ -1,4 +1,4 @@
-const SHELL = 'shell-v4';
+const SHELL = 'shell-v5';
 const TILES = 'tiles-v2';
 const DATA = 'data-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'map.js', 'lib/leaflet.js', 'lib/leaflet.css'];
