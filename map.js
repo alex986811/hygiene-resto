@@ -28,7 +28,9 @@ function init() {
 }
 
 let lastCtx = null, pin = null;
+let focusPending = null;
 function ctxKey() {
+  if (focusPending !== null) return 'f' + focusPending;
   const a = H.anchor(); if (a) return 'a' + a.label;
   const r = H.results(); if (r && r.length && H.mode() !== 'home') return H.mode() + r.slice(0, 5).join(',');
   return 'home';
@@ -40,7 +42,11 @@ function center(first) {
   lastCtx = k;
   if (pin) { pin.remove(); pin = null; }
   const a = H.anchor(), res = H.results(), here = H.here();
-  if (a) {
+  if (focusPending !== null) {
+    const i = focusPending, e = H.E[i], ll = [e[4] / 1e5, e[5] / 1e5]; focusPending = null;
+    map.setView(ll, 18);
+    setTimeout(() => L.popup({ maxWidth: 260 }).setLatLng(ll).setContent(popup(i)).openOn(map), 300);
+  } else if (a) {
     map.setView(a.ll, 17);
     pin = L.marker(a.ll, { icon: L.divIcon({ className: 'cluIcon', html: '<div class="pin"></div>', iconSize: [0, 0] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
   } else if (H.mode() === 'near' && here) map.setView(here, 16);
@@ -240,7 +246,7 @@ function initSearch() {
 }
 
 window.HRmap = {
-  open() { if (!map) init(); else { setHeader(); map.invalidateSize(); center(false); draw(); } },
+  open() { focusPending = H.focus(); if (!map) init(); else { setHeader(); map.invalidateSize(); center(false); draw(); } },
   refresh() { draw(); }
 };
 addEventListener('online', () => { tilesFailed = 0; note(); });

@@ -108,7 +108,7 @@ async function load() {
 
 // ---------- search ----------
 const ABBR = { st: 'saint', ste: 'sainte', sts: 'saints', bd: 'boulevard', bld: 'boulevard', boul: 'boulevard', av: 'avenue', ave: 'avenue', pl: 'place', r: 'rue', ch: 'chemin', che: 'chemin', rte: 'route', imp: 'impasse', all: 'allee', fbg: 'faubourg', fg: 'faubourg', qu: 'quai', crs: 'cours', sq: 'square', res: 'residence', zi: 'zone', za: 'zone', zac: 'zone', cc: 'centre', ctre: 'centre', gd: 'grand', gde: 'grande', pte: 'porte', mcdo: 'mcdonald', macdo: 'mcdonald', mcdonalds: 'mcdonald', mcdonald: 'mcdonald', macdonald: 'mcdonald', macdonalds: 'mcdonald', bk: 'burger', boulangeri: 'boulangerie', resto: 'restaurant', restau: 'restaurant', arr: 'arrondissement', er: '', e: '' };
-const STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'a', 'au', 'aux', 'en', 'sur', 'chez', 'the', 'er', 'e', 'eme', 's']);
+const STOP = new Set(['pas', 'cher', 'chers', 'manger', 'ou', 'pour', 'avec', 'un', 'une', 'dans', 'vers', 'sympa', 'bon', 'bons', 'bonne', 'bonnes', 'de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'a', 'au', 'aux', 'en', 'sur', 'chez', 'the', 'er', 'e', 'eme', 's']);
 const STREET = new Set(['rue', 'avenue', 'boulevard', 'place', 'quai', 'chemin', 'route', 'cours', 'allee', 'impasse', 'faubourg', 'square', 'passage', 'promenade', 'esplanade', 'parvis', 'voie', 'sentier', 'rond', 'galerie', 'mail', 'villa', 'cite', 'hameau', 'lieu']);
 const canon = w => (w in ABBR ? ABBR[w] : w);
 const words = s => { const r = []; for (const w of norm(s).split(' ')) { if (!w) continue; const c = canon(w); if (c) r.push(c); } return r; };
@@ -197,6 +197,12 @@ function matchTok(t, last) {
     if (d <= maxd) { set(k, (d === 1 ? 1.3 : 0.9) + (pt && phon(w) === pt ? 0.6 : 0) + pop(k)); continue; }
     if (last && t.length >= 5 && w.length > t.length) { const d2 = lev(t, w.slice(0, t.length), 1); if (d2 <= 1) set(k, 0.9 + pop(k)); }
   }
+  // singular / plural ("boulangeries" ~ "boulangerie", "gateaux" ~ "gateau")
+  if (!isNum && t.length >= 4) {
+    const v = /[sx]$/.test(t) ? [t.slice(0, -1)] : [t + 's', t + 'x'];
+    if (t.endsWith('aux')) v.push(t.slice(0, -3) + 'al');
+    for (const x of v) { const k = vocId.get(x); if (k !== undefined) set(k, 2.8); }
+  }
   // sound-alike words ("pitaia", "boulanjerie", "kebabb")
   if (pt && t.length >= 4 && exDf < 3) for (const k of PHON.get(pt) || []) set(k, 1.6 + pop(k));
   // best correction for this word, shown as "Recherche corrigée"
@@ -211,6 +217,10 @@ function matchTok(t, last) {
 }
 function passes(i) {
   if (typeFilter && !cat[i].has(typeFilter)) return false;
+  if (qfOn && qFilter) {
+    if (qFilter.type && !cat[i].has(qFilter.type)) return false;
+    if (qFilter.lv) { const h = E[i][7]; if (qFilter.hist || histMode ? !h.some(x => qFilter.lv.has(x[1])) : !qFilter.lv.has(h[0][1])) return false; }
+  }
   if (levelFilter.size) {
     const h = E[i][7];
     if (histMode) { if (!h.some(x => levelFilter.has(x[1]))) return false; }
@@ -302,10 +312,11 @@ function rank1(raw, opt = {}) {
   };
   let out = run(0, candidates([byCost[0]])), approx = false;
   const exactN = out.length;
-  if (out.length < 3 && need >= 2) {
+  // relax progressively: allow 1, then more missing words (the rarest words still have to be there)
+  for (let miss = 1; out.length < 3 && miss < need && miss <= Math.max(1, Math.floor(need / 2)); miss++) {
     const have = new Set(out.map(x => x[1]));
-    const more = run(1, candidates(byCost.slice(0, 2))).filter(x => !have.has(x[1]));
-    if (more.length) { approx = !out.length; out = out.concat(more.map(x => (x[0] -= 1000, x))); }
+    const more = run(miss, candidates(byCost.slice(0, miss + 1))).filter(x => !have.has(x[1]));
+    if (more.length) { approx = !out.length; out = out.concat(more.map(x => (x[0] -= 1000 * miss, x))); }
   }
   out.sort((a, b) => b[0] - a[0] || E[b[1]][7][0][0] - E[a[1]][7][0][0]);
   const streetWord = toks.some(t => STREET.has(t)) || /^\s*\d+\s*(bis|ter)?\s+\D/.test(raw.toLowerCase());
@@ -336,26 +347,113 @@ function remember(raw) {
   let r = store.get('searches', []); r = [raw, ...r.filter(x => x.toLowerCase() !== raw.toLowerCase())].slice(0, 8); store.set('searches', r);
 }
 let searchSeq = 0;
+// ---------- query understanding: "à corriger lyon", "kebab près de moi", "boulangeries mal notées" ----------
+const INTENTS = [
+  { re: /\b(tres satisfaisant(e?s?)?|tres bien note(e)?s?|tres propres?|irreprochables?)\b/, lv: [1], label: 'Très satisfaisant' },
+  { re: /\b(a corriger( de maniere urgente)?|corriger|urgents?|insalubres?|tres sales?|degueulasses?|degueu|crades?|dangereux|fermes? administrativement)\b/, lv: [4], label: 'À corriger' },
+  { re: /\b(a ameliorer|ameliorer)\b/, lv: [3], label: 'À améliorer' },
+  { re: /\b(mal note(e)?s?|mauvaise?s? notes?|mauvais|mauvaises|sales?|pires?|nuls?|a eviter)\b/, lv: [3, 4], label: 'Mal notés' },
+  { re: /\b(bien note(e)?s?|bonnes? notes?|propres?|meilleurs?|meilleures?|nickel)\b/, lv: [1], label: 'Bien notés' },
+  { re: /\bsatisfaisante?s?\b/, lv: [2], label: 'Satisfaisant' },
+  { re: /\b(deja eu|a eu|ayant eu|historique|deja|un jour|une fois)\b/, hist: true, label: 'Dans l\'historique' },
+  { re: /\b(pres de moi|autour de moi|a cote( de moi)?|proches? de moi|ici|dans le coin|a proximite)\b/, near: true, label: 'Près de moi' },
+  { re: /\b(cantines?|restauration collective|ecoles?|creches?|ehpad|hopitals?|hopitaux)\b/, type: 'coll', label: 'Cantines', keep: true },
+  { re: /\b(boulangeries?|boulangers?|patisseries?|patissiers?)\b/, type: 'boul', label: 'Boulangeries', keep: true },
+  { re: /\b(boucheries?|bouchers?|charcuteries?|traiteurs?)\b/, type: 'bouch', label: 'Boucheries, traiteurs', keep: true },
+  { re: /\b(poissonneries?|poissonniers?)\b/, type: 'pois', label: 'Poissonneries', keep: true },
+  { re: /\b(supermarches?|supermarche|hypermarches?|epiceries?|superettes?)\b/, type: 'comm', label: 'Commerces', keep: true },
+  { re: /\b(restaurants?|restos?|restaus?)\b/, type: 'resto', label: 'Restaurants', keep: false }
+];
+let qFilter = null, ignored = new Set(), qfOn = false;
+function parseIntent(raw) {
+  let t = ' ' + norm(raw) + ' ';
+  const f = { lv: null, hist: false, near: false, type: '', pills: [] };
+  for (const it of INTENTS) {
+    if (ignored.has(it.label)) continue;
+    const m = t.match(it.re); if (!m) continue;
+    if (it.lv && f.lv) continue;
+    if (it.type && f.type) continue;
+    if (it.lv) f.lv = new Set(it.lv);
+    if (it.hist) f.hist = true;
+    if (it.near) f.near = true;
+    if (it.type) f.type = it.type;
+    f.pills.push(it.label);
+    // category words stay in the text only when they can also be part of a name ("Boulangerie Paul")
+    if (!it.keep) t = t.replace(it.re, ' ');
+  }
+  f.rest = t.replace(/\s+/g, ' ').trim();
+  return f;
+}
+const SORTS = { rel: 'Pertinence', dist: 'Distance', recent: 'Contrôle le plus récent', worst: 'Pire note d\'abord', best: 'Meilleure note d\'abord' };
+let sortBy = 'rel';
+function applySort(list, d) {
+  const E7 = i => E[i][7];
+  if (sortBy === 'recent') list.sort((a, b) => E7(b)[0][0] - E7(a)[0][0]);
+  else if (sortBy === 'worst') list.sort((a, b) => Math.max(...E7(b).map(x => x[1])) - Math.max(...E7(a).map(x => x[1])) || E7(b)[0][1] - E7(a)[0][1]);
+  else if (sortBy === 'best') list.sort((a, b) => E7(a)[0][1] - E7(b)[0][1] || E7(b)[0][0] - E7(a)[0][0]);
+  else if (sortBy === 'dist' && d) list.sort((a, b) => (d.get(a) ?? 1e9) - (d.get(b) ?? 1e9));
+}
+function distMap(list, ll) { const m = new Map(); for (const i of list) { const e = E[i]; if (e[4]) m.set(i, dist(ll[0], ll[1], e[4] / 1e5, e[5] / 1e5)); } return m; }
+function pills(f) {
+  $('#pills').innerHTML = f && f.pills.length ? '<span class="small">Compris :</span>' + f.pills.map(p => `<button class="pill-f" data-p="${esc(p)}">${esc(p)} <span aria-hidden="true">✕</span></button>`).join('') : '';
+}
 function search() {
   const raw = $('#q').value;
   $('#qx').hidden = !raw;
-  if (!words(raw).length) { mode = 'home'; $('#anchor').hidden = true; $('#chips').innerHTML = ''; return showHome(); }
+  if (!words(raw).length) { mode = 'home'; ignored.clear(); qFilter = null; pills(null); $('#anchor').hidden = true; $('#chips').innerHTML = ''; return showHome(); }
+  const f = parseIntent(raw);
+  qFilter = f; pills(f);
+  if (f.near && !here) { mode = 'search'; $('#status').textContent = 'Recherche de ta position…'; return locateThen(search); }
   mode = 'search';
-  const { out, exactN, approx, addrLike, corrected } = rank(raw);
-  results = out.map(x => x[1]); results.dist = null; shown = 0;
-  $('#status').textContent = !out.length ? '' : approx ? `Pas de résultat exact. Résultats approchés (un des mots ne correspond pas) :` : `${exactN.toLocaleString('fr-FR')} résultat${exactN > 1 ? 's' : ''}${out.length > exactN ? ', puis des résultats approchés' : ''}${here ? ' · les plus proches de toi d\'abord à pertinence égale' : ''}`;
-  if (corrected && out.length) $('#status').innerHTML = `Résultats pour <b>${esc(corrected)}</b> · ` + esc($('#status').textContent);
+  let out, exactN, approx, addrLike, corrected;
+  qfOn = true;
+  if (words(f.rest).length) ({ out, exactN, approx, addrLike, corrected } = rank(f.rest + (/\s$/.test(raw) ? ' ' : '')));
+  else { // only filters ("à corriger près de moi"): everything that passes them
+    out = []; for (let i = 0; i < E.length; i++) if (passes(i)) out.push([0, i, 0, 0]);
+    out.sort((a, b) => E[b[1]][7][0][0] - E[a[1]][7][0][0]); exactN = out.length; approx = false; addrLike = false;
+  }
+  qfOn = false;
+  let list = out.map(x => x[1]), d = null;
+  if (f.near && here) { // near me: keep what is within 3 km, closest first
+    d = distMap(list, here);
+    list = list.filter(i => (d.get(i) ?? 1e9) < 3).sort((a, b) => d.get(a) - d.get(b));
+  }
+  if (sortBy !== 'rel') { if (sortBy === 'dist' && !d && here) d = distMap(list, here); applySort(list, d); }
+  results = list; results.dist = d; shown = 0;
+  const n = f.near ? list.length : exactN;
+  $('#status').textContent = !list.length ? '' : approx ? `Pas de résultat exact. Résultats approchés (un des mots ne correspond pas) :` : `${n.toLocaleString('fr-FR')} résultat${n > 1 ? 's' : ''}${f.near ? ' à moins de 3 km' : ''}${!f.near && out.length > exactN ? ', puis des résultats approchés' : ''}`;
+  if (corrected && list.length) $('#status').innerHTML = `Résultats pour <b>${esc(corrected)}</b> · ` + esc($('#status').textContent);
   // quick refinements: the most common names among the results (chains, homonyms)
   const names = new Map();
   for (const x of out.slice(0, 300)) { if (x[2] === 0) continue; const k = norm(E[x[1]][0]); const v = names.get(k); if (v) v.n++; else names.set(k, { n: 1, label: E[x[1]][0] }); }
   const chips = [...names.values()].filter(v => v.n > 1).sort((a, b) => b.n - a.n).slice(0, 5);
   $('#chips').innerHTML = chips.length > 1 && !addrLike ? chips.map(c => `<button class="rq" data-q="${esc(c.label)}">${esc(c.label.length > 28 ? c.label.slice(0, 27) + '…' : c.label)} · ${c.n}</button>`).join('') : '';
   $('#list').innerHTML = '';
-  $('#empty').hidden = !!out.length;
-  $('#empty').textContent = 'Aucun établissement trouvé. Vérifie l\'orthographe ou essaie avec moins de mots, par exemple juste le nom et la ville.';
+  $('#empty').hidden = !!list.length;
+  $('#empty').innerHTML = noResults(raw, f);
   $('#anchor').hidden = true;
-  if (addrLike) return addressMode(raw, out, ++searchSeq);
+  $('#sortRow').hidden = !list.length;
+  acRender(raw, f, out, addrLike);
+  if (addrLike && !f.near) return addressMode(f.rest, out, ++searchSeq);
   renderMore();
+}
+// zero results: never a dead end
+function noResults(raw, f) {
+  let h = '<b>Aucun établissement trouvé.</b><br>';
+  const tips = [];
+  if (f.pills.length) tips.push('Retire un des filtres « Compris » ci-dessus.');
+  if (typeFilter || levelFilter.size) tips.push('Des filtres de type ou de note sont actifs dans la barre du haut.');
+  tips.push('Essaie juste le nom, ou juste la ville.');
+  h += tips.map(t => esc(t)).join('<br>');
+  const w = words(f.rest);
+  if (w.length > 1) h += `<div class="recent" style="margin-top:12px">${w.map(x => `<button class="rq" data-q="${esc(x)}">Chercher « ${esc(x)} »</button>`).join('')}</div>`;
+  return h;
+}
+function locateThen(fn) {
+  if (!navigator.geolocation) { $('#status').textContent = 'La localisation n\'est pas disponible sur cet appareil.'; return; }
+  navigator.geolocation.getCurrentPosition(p => { here = [p.coords.latitude, p.coords.longitude]; fn(); },
+    () => { ignored.add('Près de moi'); $('#status').textContent = 'Position indisponible : recherche sans « près de moi ».'; fn(); },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 120000 });
 }
 // ---------- address search: show what's around ----------
 let anchor = null;
@@ -424,7 +522,7 @@ function runNearby() {
 // highlight the words that matched the search
 function hl(text) {
   const t = String(text || '');
-  if (mode !== 'search' || !lastMt.length) return esc(t);
+  if (mode !== 'search' || !lastMt.length || hlOff) return esc(t);
   return t.split(/([^A-Za-zÀ-ÿ0-9]+)/).map(p => {
     const w = canon(norm(p)); const k = w && vocId.get(w);
     return k !== undefined && w && lastMt.some(m => m[k] >= 0.8) ? `<mark>${esc(p)}</mark>` : esc(p);
@@ -453,16 +551,43 @@ function showHome() {
   $('#more').hidden = true; $('#empty').hidden = true;
   const f = favs.map(k => E.findIndex(e => keyOf(e) === k)).filter(i => i >= 0);
   const r = recent.map(k => E.findIndex(e => keyOf(e) === k)).filter(i => i >= 0 && !f.includes(i)).slice(0, 15);
-  let html = '';
+  let html = `<div class="tiles">
+    <button class="tile" data-t="near"><b>Autour de moi</b><span>Les plus proches, avec leur note</span></button>
+    <button class="tile" data-t="map"><b>Carte</b><span>Tous les points, par couleur</span></button>
+    <button class="tile bad" data-t="bad"><b>Mal notés près de moi</b><span>À améliorer ou à corriger</span></button>
+    <button class="tile" data-t="good"><b>Très bien notés près de moi</b><span>Contrôle récent, très satisfaisant</span></button>
+  </div>`;
   const rs = store.get('searches', []);
   if (rs.length) html += '<p class="sect">Recherches récentes</p><div class="recent">' + rs.map(q => `<button class="rq">${esc(q)}</button>`).join('') + '</div>';
   if (f.length) html += '<p class="sect">Favoris</p>' + f.map(i => row(i)).join('');
   if (r.length) html += '<p class="sect">Consultés récemment</p>' + r.map(i => row(i)).join('');
   $('#list').innerHTML = html;
-  $('#status').textContent = html ? '' : `Cherche un restaurant, un boulanger, un boucher… par nom, rue ou ville, ou touche « Autour de moi ». ${E.length.toLocaleString('fr-FR')} établissements disponibles hors ligne.`;
+  $('#status').textContent = f.length || r.length || rs.length ? '' : `Cherche un restaurant, un boulanger, un boucher… par nom, rue ou ville, ou touche « Autour de moi ». ${E.length.toLocaleString('fr-FR')} établissements disponibles hors ligne.`;
 }
 
 // ---------- detail ----------
+let focusI = null, hlOff = false;
+// better-rated places of the same kind within walking distance
+function betterNearby(i) {
+  const e = E[i]; if (!e[4]) return '';
+  const cur = e[7][0][1], kinds = cat[i], now = todayN();
+  const out = [];
+  for (let j = 0; j < E.length; j++) {
+    if (j === i) continue;
+    const x = E[j]; if (!x[4] || Math.abs(x[4] - e[4]) > 700 || Math.abs(x[5] - e[5]) > 1000) continue;
+    const l = x[7][0][1]; if (l > 1 && !(l < cur)) continue;
+    if (now - x[7][0][0] > 730 || x[7].some(h => h[1] >= 3)) continue;
+    if (![...kinds].some(k => cat[j].has(k))) continue;
+    const d = dist(e[4] / 1e5, e[5] / 1e5, x[4] / 1e5, x[5] / 1e5);
+    if (d < 0.6) out.push([d, j]);
+  }
+  if (!out.length) return '';
+  out.sort((a, b) => E[a[1]][7][0][1] - E[b[1]][7][0][1] || a[0] - b[0]);
+  hlOff = true;
+  const rows = out.slice(0, 4).map(([d, j]) => row(j, d)).join('');
+  hlOff = false;
+  return `<h3>${cur >= 3 ? 'Mieux notés' : 'Aussi très bien notés'} à moins de 600 m</h3><p class="small">Même type d'établissement, contrôle récent, jamais « à améliorer » ni « à corriger ».</p>` + rows;
+}
 function detail(i) {
   const e = E[i]; if (!e) return route('');
   const k = keyOf(e);
@@ -499,13 +624,83 @@ function detail(i) {
     <div class="links">
       <button class="star" id="fav" aria-pressed="${isFav}">${isFav ? '★ En favori' : '☆ Ajouter aux favoris'}</button>
       <a href="https://www.google.com/maps/search/?api=1&query=${geo ? encodeURIComponent(geo) : qmap}" target="_blank" rel="noopener">Itinéraire</a>
+      ${e[4] ? '<button class="star" id="onMap">Voir sur la carte</button>' : ''}
+      <button class="star" id="share">Partager</button>
       ${e[6] ? `<a href="https://annuaire-entreprises.data.gouv.fr/etablissement/${esc(e[6])}" target="_blank" rel="noopener">Fiche entreprise</a>` : ''}
     </div>
+    <p id="shareMsg" class="small"></p>
+    ${betterNearby(i)}
     <p class="small">${e[6] ? 'SIRET ' + esc(e[6]) + '. ' : ''}Source : contrôles officiels Alim'confiance (ministère de l'Agriculture).</p>`;
+  if ($('#onMap')) $('#onMap').onclick = () => { focusI = i; location.hash = 'carte'; };
+  $('#share').onclick = async () => {
+    const txt = `${e[0]} (${addr}) : ${LV[cur[1]]} au contrôle sanitaire du ${fmt(cur[0])}${h.length > 1 ? `, ${h.length} contrôles connus` : ''}. Source : Alim'confiance.`;
+    try { if (navigator.share) { await navigator.share({ title: e[0], text: txt, url: location.href }); return; } } catch (err) { if (err.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(txt + ' ' + location.href); $('#shareMsg').textContent = 'Copié : tu peux le coller dans un message.'; } catch (err) { $('#shareMsg').textContent = txt; }
+  };
+  $('#detail').querySelectorAll('.row').forEach(b => b.onclick = () => { location.hash = 'e' + b.dataset.i; });
   $('#fav').onclick = () => {
     favs = favs.includes(k) ? favs.filter(x => x !== k) : [k, ...favs]; store.set('favs', favs);
     const on = favs.includes(k); $('#fav').setAttribute('aria-pressed', on); $('#fav').textContent = on ? '★ En favori' : '☆ Ajouter aux favoris';
   };
+}
+
+// ---------- autocomplete (as you type) ----------
+let acSel = -1, acAddr = [], acSeq = 0, CITIES = null, CITYW = null;
+function buildCities() {
+  const m = new Map();
+  for (const e of E) { let c = m.get(e[3]); if (!c) m.set(e[3], c = { i: e[3], n: 0, la: 0, lo: 0, g: 0 }); c.n++; if (e[4]) { c.la += e[4]; c.lo += e[5]; c.g++; } }
+  CITIES = [...m.values()].map(c => ({ name: coms[c.i], key: norm(coms[c.i]), n: c.n, ll: c.g ? [c.la / c.g / 1e5, c.lo / c.g / 1e5] : null })).sort((a, b) => b.n - a.n);
+}
+function acClose() { $('#ac').hidden = true; acSel = -1; }
+// emphasize the part the user has not typed yet (Baymard)
+function acHl(text, typed) {
+  const t = String(text), q = norm(typed).split(' ').filter(Boolean);
+  return t.split(/(\s+)/).map(p => { const n = norm(p); const hit = q.find(x => n.startsWith(x)); return hit ? `${esc(p.slice(0, hit.length))}<b>${esc(p.slice(hit.length))}</b>` : `<b>${esc(p)}</b>`; }).join('');
+}
+function acShow(html) {
+  if (document.activeElement !== $('#q')) return;
+  const hb = $('#top').getBoundingClientRect(), sb = $('#searchRow').getBoundingClientRect();
+  $('#ac').style.top = (sb.bottom - hb.top + 6) + 'px';
+  $('#ac').innerHTML = html; $('#ac').hidden = !html; acSel = -1;
+}
+function acEmpty() {
+  const rs = store.get('searches', []).slice(0, 5);
+  let h = '<div class="ah">Raccourcis</div><button class="ai" data-k="near"><span class="ic">◎</span><span>Autour de moi</span></button><button class="ai" data-k="nearbad"><span class="ic" style="background:#e0322b;color:#fff">!</span><span>Les mal notés près de moi</span></button>';
+  if (rs.length) h += '<div class="ah">Recherches récentes</div>' + rs.map(q => `<button class="ai" data-k="q" data-v="${esc(q)}" data-fill="${esc(q)}"><span class="ic">↺</span><span>${esc(q)}</span></button>`).join('');
+  acShow(h);
+}
+function acRender(raw, f, out, addrLike) {
+  if (!CITIES) buildCities();
+  const rest = norm(f.rest), items = [];
+  // 1) cities (query is a place name)
+  const cities = rest.length >= 2 ? CITIES.filter(c => c.key.startsWith(rest) || (rest.length >= 4 && c.key.split(' ').some(w => w.startsWith(rest)))).slice(0, 3) : [];
+  for (const c of cities) items.push(`<button class="ai" data-k="q" data-v="${esc(c.name)}" data-fill="${esc(c.name)}"><span class="ic">⌂</span><span class="tx"><span>${acHl(c.name, rest)}</span><small>${c.n.toLocaleString('fr-FR')} établissements</small></span></button>`);
+  // 2) scoped suggestions: "pitaya" in the cities where it is most present
+  const qw = words(f.rest).filter(w => !STOP.has(w));
+  if (!CITYW) { CITYW = new Set(); for (const c of CITIES) if (c.n >= 30) for (const w of c.key.split(' ')) if (w.length > 2 && !/\d/.test(w) && w !== 'arrondissement') CITYW.add(w); }
+  if (out.length > 3 && !addrLike && !cities.length && !f.near && !qw.some(w => CITYW.has(w))) {
+    const by = new Map(); for (const x of out.slice(0, 400)) { if (!x[2]) continue; const k = E[x[1]][3]; by.set(k, (by.get(k) || 0) + 1); }
+    const top = [...by.entries()].filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 2);
+    if (top.length > 1) for (const [ci, n] of top) { const q = qw.join(' ') + ' ' + coms[ci]; items.push(`<button class="ai scope" data-k="q" data-v="${esc(q)}" data-fill="${esc(q)}"><span class="ic">⌕</span><span class="tx"><span>${esc(qw.join(' '))} <i>à ${esc(coms[ci])}</i></span><small>${n} résultat${n > 1 ? 's' : ''}</small></span></button>`); }
+  }
+  // 3) establishments
+  for (const x of out.slice(0, 4)) {
+    const e = E[x[1]], l = e[7][0][1];
+    items.push(`<button class="ai" data-k="e" data-v="${x[1]}"><span class="ic" style="background:${COL[l]}"></span><span class="tx"><span>${acHl(e[0], rest)}</span><small>${esc(LVs[l])} · ${esc(coms[e[3]] || '')}</small></span></button>`);
+  }
+  let h = items.join('');
+  if (out.length > 4) h += `<button class="ai all" data-k="q" data-v="${esc(raw)}"><span class="ic">⌕</span><span>Voir les ${out.length.toLocaleString('fr-FR')} résultats</span></button>`;
+  acShow(h);
+  // 4) addresses from the national address database, when online
+  if (addrLike || /\b(rue|avenue|bd|boulevard|place|quai|chemin|route|cours|allee|impasse)\b/.test(norm(raw))) {
+    const seq = ++acSeq;
+    geocode(raw, here, 3).then(gs => {
+      if (seq !== acSeq || !gs.length) return;
+      acAddr = gs;
+      const ah = '<div class="ah">Adresses</div>' + gs.map((g, j) => `<button class="ai" data-k="a" data-v="${j}"><span class="ic">📍</span><span class="tx"><span>${esc(g.label)}</span><small>Voir les établissements autour</small></span></button>`).join('');
+      acShow(ah + h);
+    });
+  }
 }
 
 // ---------- routing ----------
@@ -535,22 +730,63 @@ $('#listBtn').onclick = () => { location.hash = ''; };
 let mapLoading = null;
 function loadScript(src) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.body.appendChild(s); }); }
 async function openMap() {
-  window.HR = { rank, geocode, streetGuess, dist, words, colorMode: () => colorMode, anchor: () => ($('#anchor').hidden || mode !== 'search' ? null : anchor), E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
+  window.HR = { focus: () => { const f = focusI; focusI = null; return f; }, rank, geocode, streetGuess, dist, words, colorMode: () => colorMode, anchor: () => ($('#anchor').hidden || mode !== 'search' ? null : anchor), E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
   try {
     if (!window.L) { mapLoading = mapLoading || loadScript('lib/leaflet.js').then(() => loadScript('map.js')); await mapLoading; }
     window.HRmap.open();
   } catch (e) { $('#mapNote').textContent = 'La carte n\'a pas pu se charger. Recharge l\'appli une fois avec du réseau.'; }
 }
+$('#empty').onclick = ev => { const b = ev.target.closest('.rq'); if (b) { $('#q').value = b.dataset.q; search(); } };
+$('#pills').onclick = ev => { const b = ev.target.closest('.pill-f'); if (b) { ignored.add(b.dataset.p); search(); } };
+$('#sort').onchange = () => {
+  sortBy = $('#sort').value;
+  if (sortBy === 'dist' && !here) return locateThen(() => { rerun(); });
+  rerun();
+};
 $('#chips').onclick = ev => { const b = ev.target.closest('.rq'); if (b) { $('#q').value = b.dataset.q; search(); } };
 $('#list').onclick = ev => {
+  const t = ev.target.closest('.tile');
+  if (t) {
+    const k = t.dataset.t;
+    if (k === 'near') nearby(); else if (k === 'map') location.hash = 'carte';
+    else { $('#q').value = k === 'bad' ? 'mal notés près de moi' : 'très bien notés près de moi'; search(); }
+    return;
+  }
   const q = ev.target.closest('.rq');
   if (q) { $('#q').value = q.textContent; search(); return; }
   const b = ev.target.closest('.row');
   if (b) { if (mode === 'search') remember($('#q').value); lastScroll = scrollY; location.hash = 'e' + b.dataset.i; }
 };
 $('#more').onclick = renderMore;
-let tm; $('#q').oninput = () => { clearTimeout(tm); tm = setTimeout(search, 180); };
-$('#q').onkeydown = ev => { if (ev.key === 'Enter') { clearTimeout(tm); search(); remember($('#q').value); $('#q').blur(); } };
+let tm; $('#q').oninput = () => { ignored.clear(); clearTimeout(tm); tm = setTimeout(search, 150); if (!$('#q').value) acEmpty(); };
+$('#q').onkeydown = ev => {
+  const items = [...document.querySelectorAll('#ac .ai')];
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault(); if (!items.length) return;
+    acSel = (acSel + (ev.key === 'ArrowDown' ? 1 : -1) + items.length + 1) % (items.length + 1) - 1;
+    items.forEach((x, j) => x.classList.toggle('on', j === acSel));
+    if (acSel >= 0 && items[acSel].dataset.fill) $('#q').value = items[acSel].dataset.fill;
+    return;
+  }
+  if (ev.key === 'Escape') { if (!$('#ac').hidden) { ev.preventDefault(); acClose(); } return; }
+  if (ev.key === 'Enter') {
+    if (acSel >= 0 && items[acSel]) { items[acSel].click(); return; }
+    clearTimeout(tm); search(); remember($('#q').value); acClose(); $('#q').blur();
+  }
+};
+$('#q').onfocus = () => { if (!E.length) return; if (!$('#q').value) acEmpty(); };
+document.addEventListener('pointerdown', ev => { if (!ev.target.closest('#ac, #qwrap')) acClose(); });
+addEventListener('scroll', () => { if (document.activeElement !== $('#q')) acClose(); }, { passive: true });
+$('#ac').onclick = ev => {
+  const b = ev.target.closest('.ai'); if (!b) return;
+  const k = b.dataset.k, v = b.dataset.v;
+  acClose();
+  if (k === 'q') { $('#q').value = v; search(); remember(v); $('#q').blur(); }
+  else if (k === 'e') { remember($('#q').value); lastScroll = scrollY; location.hash = 'e' + v; $('#q').blur(); }
+  else if (k === 'near') { $('#q').blur(); nearby(); }
+  else if (k === 'nearbad') { $('#q').value = 'mal notés près de moi'; search(); $('#q').blur(); }
+  else if (k === 'a') { const a = acAddr[+v]; $('#q').blur(); mode = 'search'; showAround(a.ll, a.label, [], true); }
+};
 $('#near').onclick = () => { if (E.length) nearby(); };
 const rerun = () => { if (!E.length) return; if (!$('#map').hidden && window.HRmap) return window.HRmap.refresh(); if (mode === 'near' && here) runNearby(); else if ($('#q').value) search(); else showHome(); };
 $('#type').onchange = () => { typeFilter = $('#type').value; rerun(); };
