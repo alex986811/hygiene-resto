@@ -235,9 +235,12 @@ function detail(i) {
 
 // ---------- routing ----------
 function show(view) {
-  for (const v of ['home', 'detail', 'about']) $('#' + v).hidden = v !== view;
-  $('#back').hidden = view === 'home';
-  $('#searchRow').hidden = $('#filters').hidden = view !== 'home';
+  for (const v of ['home', 'detail', 'about', 'map']) $('#' + v).hidden = v !== view;
+  $('#back').hidden = view === 'home' || view === 'map';
+  $('#searchRow').hidden = view !== 'home';
+  $('#filters').hidden = view !== 'home' && view !== 'map';
+  $('#mapBtn').hidden = view !== 'home'; $('#listBtn').hidden = view !== 'map';
+  document.body.classList.toggle('onmap', view === 'map');
   $('#ttl').textContent = view === 'about' ? 'À propos des données' : 'Hygiène resto';
 }
 let lastScroll = 0;
@@ -245,17 +248,29 @@ function route() {
   const h = location.hash.slice(1);
   if (h.startsWith('e') && /^e\d+$/.test(h) && E.length) { show('detail'); detail(+h.slice(1)); scrollTo(0, 0); }
   else if (h === 'infos') { show('about'); scrollTo(0, 0); }
+  else if (h === 'carte' && E.length) { show('map'); scrollTo(0, 0); openMap(); }
   else { show('home'); if (E.length && !$('#list').children.length) { if ($('#q').value) search(); else if (mode === 'near' && here) runNearby(); else showHome(); } requestAnimationFrame(() => scrollTo(0, lastScroll)); }
 }
 addEventListener('hashchange', route);
 $('#back').onclick = () => { if (history.length > 1) history.back(); else location.hash = ''; };
 $('#infoBtn').onclick = () => { location.hash = 'infos'; };
+$('#mapBtn').onclick = () => { if (E.length) location.hash = 'carte'; };
+$('#listBtn').onclick = () => { location.hash = ''; };
+let mapLoading = null;
+function loadScript(src) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.body.appendChild(s); }); }
+async function openMap() {
+  window.HR = { E, coms, LV, LVs, COL, passes, fmt, fmtShort, esc, badge, todayN, here: () => here, setHere: h => { here = h; }, results: () => results, mode: () => mode };
+  try {
+    if (!window.L) { mapLoading = mapLoading || loadScript('lib/leaflet.js').then(() => loadScript('map.js')); await mapLoading; }
+    window.HRmap.open();
+  } catch (e) { $('#mapNote').textContent = 'La carte n\'a pas pu se charger. Recharge l\'appli une fois avec du réseau.'; }
+}
 $('#list').onclick = ev => { const b = ev.target.closest('.row'); if (b) { lastScroll = scrollY; location.hash = 'e' + b.dataset.i; } };
 $('#more').onclick = renderMore;
 let tm; $('#q').oninput = () => { clearTimeout(tm); tm = setTimeout(search, 180); };
 $('#q').onkeydown = ev => { if (ev.key === 'Enter') { clearTimeout(tm); search(); $('#q').blur(); } };
 $('#near').onclick = () => { if (E.length) nearby(); };
-const rerun = () => { if (!E.length) return; if (mode === 'near' && here) runNearby(); else if ($('#q').value) search(); else showHome(); };
+const rerun = () => { if (!E.length) return; if (!$('#map').hidden && window.HRmap) return window.HRmap.refresh(); if (mode === 'near' && here) runNearby(); else if ($('#q').value) search(); else showHome(); };
 $('#type').onchange = () => { typeFilter = $('#type').value; rerun(); };
 for (const c of document.querySelectorAll('.chip')) {
   c.setAttribute('aria-pressed', 'false');

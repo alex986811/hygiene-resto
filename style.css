@@ -74,3 +74,27 @@ h3{font-size:18px;margin:22px 0 8px}
 #empty{padding:30px 4px;color:var(--mut)}
 .sect{font-size:13px;font-weight:700;color:var(--mut);margin:18px 2px 0}
 @media(prefers-reduced-motion:reduce){#progBar{transition:none}}
+/* map */
+body.onmap main{max-width:none;padding:0}
+#map{position:relative;height:calc(100dvh - var(--hh,170px))}
+#mapc{position:absolute;inset:0;background:light-dark(#e9eee9,#1a231f)}
+#mapUi{position:absolute;left:0;right:0;bottom:0;z-index:500;padding:10px max(12px,env(safe-area-inset-left)) calc(26px + env(safe-area-inset-bottom));pointer-events:none;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+#mapUi>*{pointer-events:auto}
+#mapNote{margin:0;max-width:100%;font-size:13px;line-height:1.35;padding:8px 12px;border-radius:10px;background:var(--bg);color:var(--ink);box-shadow:0 2px 10px rgba(0,0,0,.18)}
+#mapNote:empty{display:none}
+.mapBtns{display:flex;gap:8px;flex-wrap:nowrap;max-width:100%}.mapBtns .pill{height:44px;padding:0 12px;font-size:15px}
+.mapBtns .pill{box-shadow:0 2px 10px rgba(0,0,0,.25)}
+.pill.alt{background:var(--bg);color:var(--ink)}
+.clu{display:flex;flex-direction:column;align-items:center;gap:3px;transform:translate(-50%,-50%);width:max-content}
+.clu b{display:grid;place-items:center;min-width:32px;height:32px;padding:0 7px;border-radius:16px;background:#14231c;color:#fff;font:700 13px/1 system-ui,sans-serif;border:2px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.3)}
+.clu i{display:flex;width:34px;height:6px;border-radius:3px;overflow:hidden;border:1px solid #fff}
+.clu i s{display:block;height:100%;text-decoration:none}
+.leaflet-div-icon.cluIcon{background:none;border:0}
+.pop b{display:block;font-size:15px;line-height:1.25;margin-bottom:2px}
+.pop .lvl{display:flex;align-items:center;gap:6px;font-weight:700;margin:4px 0}
+.pop .lvl i{width:12px;height:12px;border-radius:50%}
+.pop a{display:inline-block;margin-top:6px;font-weight:700;color:#c8371e}
+.pop small{color:#5b6a62}
+.leaflet-popup-content{margin:12px 14px;font:14px/1.4 system-ui,sans-serif}
+.leaflet-container{font:inherit}
+.leaflet-control-attribution{font-size:11px!important;line-height:1.4}

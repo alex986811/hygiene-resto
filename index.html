@@ -11,6 +11,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Hygiène resto">
+<link rel="stylesheet" href="lib/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -20,6 +21,12 @@
       <svg viewBox="0 0 24 24" width="24" height="24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <h1 id="ttl">Hygiène resto</h1>
+    <button id="mapBtn" class="icon" aria-label="Carte">
+      <svg viewBox="0 0 24 24" width="24" height="24"><path d="M9 4L3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4zM9 4v13.5M15 6.5V20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="listBtn" class="icon" aria-label="Liste" hidden>
+      <svg viewBox="0 0 24 24" width="24" height="24"><path d="M8 6h13M8 12h13M8 18h13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="3.5" cy="6" r="1.5" fill="currentColor"/><circle cx="3.5" cy="12" r="1.5" fill="currentColor"/><circle cx="3.5" cy="18" r="1.5" fill="currentColor"/></svg>
+    </button>
     <button id="infoBtn" class="icon" aria-label="À propos des données">
       <svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.2v.1" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
     </button>
@@ -64,6 +71,20 @@
 
   <section id="detail" hidden></section>
 
+  <section id="map" hidden>
+    <div id="mapc"></div>
+    <div id="mapUi">
+      <p id="mapNote"></p>
+      <div class="mapBtns">
+        <button id="mapLocate" class="pill">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>
+          Ma position
+        </button>
+        <button id="mapSave" class="pill alt">Garder la zone hors ligne</button>
+      </div>
+    </div>
+  </section>
+
   <section id="about" hidden>
     <h2>D'où viennent les notes</h2>
     <p>Ce sont les résultats des <b>contrôles sanitaires officiels</b> réalisés par les services de l'État (DDPP / DAAF) et publiés en open data sous le nom <b>Alim'confiance</b> par le ministère de l'Agriculture. Licence Ouverte. Cette appli n'est pas officielle.</p>
@@ -73,6 +94,8 @@
       <div><span class="badge l3"></span><b>À améliorer</b> : l'exploitant a été mis en demeure de corriger, avec une nouvelle visite possible.</div>
       <div><span class="badge l4"></span><b>À corriger de manière urgente</b> : non-conformités graves, pouvant mener à une fermeture administrative.</div>
     </div>
+    <h2>La carte</h2>
+    <p>Chaque point est un établissement, coloré selon son dernier contrôle. Un point pâle veut dire que ce contrôle date de plus de 2 ans. Quand on dézoome, les points se regroupent : la petite barre sous chaque groupe montre la part de chaque niveau. Les points marchent toujours sans réseau. Le fond de carte, lui, n'est disponible hors ligne que sur les zones déjà affichées, ou gardées avec le bouton « Garder la zone hors ligne ».</p>
     <h2>Jusqu'où remonte l'historique</h2>
     <p>L'État ne publie que le <b>dernier contrôle</b> de chaque établissement, et seulement pendant <b>un an</b>. Pour reconstituer l'historique, j'ai fusionné toutes les copies archivées que j'ai pu trouver :</p>
     <ul>
