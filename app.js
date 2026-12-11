@@ -181,18 +181,28 @@ function matchTok(t, last) {
   if (tokCache.has(key)) return tokCache.get(key);
   const m = new Float32Array(VOC.length), ids = [];
   const set = (k, v) => { if (!m[k]) ids.push(k); if (v > m[k]) m[k] = v; };
-  const maxd = t.length >= 8 ? 2 : t.length >= 4 || LOOSE.has(t) ? 1 : 0;
   const isNum = /^\d+$/.test(t);
+  const ex = vocId.get(t), exDf = ex === undefined ? 0 : PS[ex + 1] - PS[ex];
+  // a common word typed correctly is not "corrected" ("lyon" must not also match "leon")
+  const maxd = exDf >= 3 || isNum ? 0 : t.length >= 8 ? 2 : t.length >= 4 || LOOSE.has(t) ? 1 : t.length === 3 && !last ? 1 : 0;
+  if (!PHON) buildPhon();
+  const pt = t.length >= 3 && !isNum ? phon(t) : null;
+  const pop = k => 0.08 * Math.log10(1 + PS[k + 1] - PS[k]);
   for (let k = 0; k < VOC.length; k++) {
     const w = VOC[k];
     if (w === t) { set(k, 3); continue; }
     if (w.startsWith(t) && (last || t.length >= 3 || isNum)) { set(k, isNum && t.length < 5 && w.length === 5 ? 0.5 : 2 - Math.min(0.6, (w.length - t.length) * 0.05)); continue; }
-    if (!maxd || isNum || w[0] !== t[0] && w[1] !== t[1]) continue;
+    if (!maxd || w[0] !== t[0] && w[1] !== t[1] && w[0] !== t[1]) continue;
     const d = lev(t, w, maxd);
-    if (d <= maxd) { set(k, d === 1 ? 1.2 : 0.9); continue; }
-    if (last && t.length >= 5 && w.length > t.length && lev(t, w.slice(0, t.length), 1) <= 1) set(k, 0.8);
+    if (d <= maxd) { set(k, (d === 1 ? 1.3 : 0.9) + (pt && phon(w) === pt ? 0.6 : 0) + pop(k)); continue; }
+    if (last && t.length >= 5 && w.length > t.length) { const d2 = lev(t, w.slice(0, t.length), 1); if (d2 <= 1) set(k, 0.9 + pop(k)); }
   }
-  if (t.length >= 4 && !isNum) { if (!PHON) buildPhon(); const pk = phon(t); for (const k of PHON.get(pk) || []) set(k, 1.1); }
+  // sound-alike words ("pitaia", "boulanjerie", "kebabb")
+  if (pt && t.length >= 4 && exDf < 3) for (const k of PHON.get(pt) || []) set(k, 1.6 + pop(k));
+  // best correction for this word, shown as "Recherche corrigée"
+  let bestK = -1, bestQ = 0;
+  for (const k of ids) { const q = m[k] + pop(k) * 2; if (q > bestQ) { bestQ = q; bestK = k; } }
+  m.fix = !ex && bestK >= 0 && !VOC[bestK].startsWith(t) ? VOC[bestK] : null;
   let cost = 0; for (const k of ids) cost += PS[k + 1] - PS[k];
   m.ids = ids; m.cost = cost;
   if (tokCache.size > 40) tokCache.clear();
@@ -238,6 +248,23 @@ function candidates(lists) {
 }
 // core ranking, shared by the list and the map search
 function rank(raw, opt = {}) {
+  const base = rank1(raw, opt);
+  if (opt.noJoin) return base;
+  const tw = words(raw);
+  for (let j = 0; j + 1 < tw.length; j++) {
+    const jw = canon(tw[j] + tw[j + 1]);
+    if (vocId.has(jw) && PS[vocId.get(jw) + 1] - PS[vocId.get(jw)] >= 3) {
+      const alt = rank1(tw.slice(0, j).concat([jw], tw.slice(j + 2)).join(' ') + (/\s$/.test(raw) ? ' ' : ''), opt);
+      const seen = new Map(base.out.map(x => [x[1], x]));
+      for (const x of alt.out) { const y = seen.get(x[1]); if (!y) { base.out.push(x); seen.set(x[1], x); } else if (x[0] > y[0]) y[0] = x[0]; }
+      base.out.sort((a, b) => b[0] - a[0] || E[b[1]][7][0][0] - E[a[1]][7][0][0]);
+      base.exactN = Math.max(base.exactN, alt.exactN) + 0; base.approx = base.approx && alt.approx;
+      break;
+    }
+  }
+  return base;
+}
+function rank1(raw, opt = {}) {
   let toks = words(raw);
   const kept = toks.filter(t => !STOP.has(t));
   if (kept.length) toks = kept;
@@ -283,7 +310,8 @@ function rank(raw, opt = {}) {
   out.sort((a, b) => b[0] - a[0] || E[b[1]][7][0][0] - E[a[1]][7][0][0]);
   const streetWord = toks.some(t => STREET.has(t)) || /^\s*\d+\s*(bis|ter)?\s+\D/.test(raw.toLowerCase());
   const addrLike = streetWord && out.slice(0, 5).some(x => x[3] > 0);
-  return { out, exactN, approx, toks, addrLike };
+  const fixed = toks.map((t, j) => mt[j].fix || t), corrected = fixed.some((t, j) => t !== toks[j]) ? fixed.join(' ') : null;
+  return { out, exactN, approx, toks, addrLike, corrected };
 }
 // local guess of an address position from the establishments of that street
 function streetGuess(raw, out) {
@@ -311,11 +339,17 @@ let searchSeq = 0;
 function search() {
   const raw = $('#q').value;
   $('#qx').hidden = !raw;
-  if (!words(raw).length) { mode = 'home'; $('#anchor').hidden = true; return showHome(); }
+  if (!words(raw).length) { mode = 'home'; $('#anchor').hidden = true; $('#chips').innerHTML = ''; return showHome(); }
   mode = 'search';
-  const { out, exactN, approx, addrLike } = rank(raw);
+  const { out, exactN, approx, addrLike, corrected } = rank(raw);
   results = out.map(x => x[1]); results.dist = null; shown = 0;
   $('#status').textContent = !out.length ? '' : approx ? `Pas de résultat exact. Résultats approchés (un des mots ne correspond pas) :` : `${exactN.toLocaleString('fr-FR')} résultat${exactN > 1 ? 's' : ''}${out.length > exactN ? ', puis des résultats approchés' : ''}${here ? ' · les plus proches de toi d\'abord à pertinence égale' : ''}`;
+  if (corrected && out.length) $('#status').innerHTML = `Résultats pour <b>${esc(corrected)}</b> · ` + esc($('#status').textContent);
+  // quick refinements: the most common names among the results (chains, homonyms)
+  const names = new Map();
+  for (const x of out.slice(0, 300)) { if (x[2] === 0) continue; const k = norm(E[x[1]][0]); const v = names.get(k); if (v) v.n++; else names.set(k, { n: 1, label: E[x[1]][0] }); }
+  const chips = [...names.values()].filter(v => v.n > 1).sort((a, b) => b.n - a.n).slice(0, 5);
+  $('#chips').innerHTML = chips.length > 1 && !addrLike ? chips.map(c => `<button class="rq" data-q="${esc(c.label)}">${esc(c.label.length > 28 ? c.label.slice(0, 27) + '…' : c.label)} · ${c.n}</button>`).join('') : '';
   $('#list').innerHTML = '';
   $('#empty').hidden = !!out.length;
   $('#empty').textContent = 'Aucun établissement trouvé. Vérifie l\'orthographe ou essaie avec moins de mots, par exemple juste le nom et la ville.';
@@ -507,6 +541,7 @@ async function openMap() {
     window.HRmap.open();
   } catch (e) { $('#mapNote').textContent = 'La carte n\'a pas pu se charger. Recharge l\'appli une fois avec du réseau.'; }
 }
+$('#chips').onclick = ev => { const b = ev.target.closest('.rq'); if (b) { $('#q').value = b.dataset.q; search(); } };
 $('#list').onclick = ev => {
   const q = ev.target.closest('.rq');
   if (q) { $('#q').value = q.textContent; search(); return; }

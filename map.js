@@ -176,7 +176,7 @@ async function saveArea() {
 }
 
 // ---------- search inside the map ----------
-let mqT, mqSeq = 0, sugg = [];
+let mqT, mqSeq = 0, sugg = [], corr = null;
 function pinAt(ll) {
   if (pin) pin.remove();
   pin = L.marker(ll, { icon: L.divIcon({ className: 'cluIcon', html: '<div class="pin"></div>', iconSize: [0, 0] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
@@ -207,6 +207,7 @@ function renderSugg() {
       html += `<button data-j="${j}"><span class="ic">📍</span><span class="tx"><b>${H.esc(s.label)}</b><small>${s.online ? 'Base Adresse Nationale' : 'Position estimée (hors ligne)'}</small></span></button>`;
     }
   });
+  if (corr) html = `<div class="hd">Résultats pour « ${H.esc(corr)} »</div>` + html;
   box.innerHTML = html; box.hidden = false;
 }
 async function mapSearch() {
@@ -215,6 +216,7 @@ async function mapSearch() {
   if (!H.words(raw).length) { sugg = []; $('#sugg').hidden = true; return; }
   const c = map.getCenter();
   const r = H.rank(raw, { near: [c.lat, c.lng] });
+  corr = r.corrected;
   const local = r.addrLike ? H.streetGuess(raw, r.out) : null;
   const est = r.out.slice(0, r.exactN || 5).filter(x => {
     const e = H.E[x[1]]; if (!e[4]) return false;
