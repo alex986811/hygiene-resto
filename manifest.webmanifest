@@ -1,0 +1,15 @@
+{
+  "name": "Hygiène resto — contrôles sanitaires",
+  "short_name": "Hygiène resto",
+  "description": "Niveau d'hygiène et historique des contrôles sanitaires officiels, hors ligne.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14231c",
+  "theme_color": "#14231c",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}
