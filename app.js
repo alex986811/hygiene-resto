@@ -60,8 +60,8 @@ async function load() {
       reg.update().catch(() => {});
     } catch (e) {}
   }
-  let res = null, cache = null;
-  try { cache = await caches.open('data-v1'); res = await cache.match('data.json'); } catch (e) {}
+  let res = null, cache = null, fromCache = false;
+  try { cache = await caches.open('data-v1'); res = await cache.match('data.json'); fromCache = !!res; } catch (e) {}
   if (!res) {
     res = await fetch('data.json');
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -69,7 +69,10 @@ async function load() {
   }
   const total = (!res.headers.get('content-encoding') && +res.headers.get('content-length')) || 30e6;
   let txt;
-  if (res.body && res.body.getReader) {
+  if (fromCache) { // local: no progress bar needed, let the browser decode and parse in one go
+    $('#loadMsg').textContent = 'Ouverture des données…';
+    D = await res.json();
+  } else if (res.body && res.body.getReader) {
     const rd = res.body.getReader(), parts = [];
     let got = 0;
     for (;;) {
@@ -81,9 +84,11 @@ async function load() {
     }
     txt = new TextDecoder().decode(await new Blob(parts).arrayBuffer());
   } else txt = await res.text();
-  $('#loadMsg').textContent = 'Préparation…';
-  await new Promise(r => setTimeout(r, 30));
-  D = JSON.parse(txt);
+  if (!D) {
+    $('#loadMsg').textContent = 'Préparation…';
+    await new Promise(r => setTimeout(r, 30));
+    D = JSON.parse(txt); txt = null;
+  }
   E = D.e; acts = D.meta.acts; coms = D.meta.coms;
   const catCache = new Map();
   cat = new Array(E.length);
@@ -96,11 +101,15 @@ async function load() {
   }
   $('#loading').hidden = true;
   $('#q').placeholder = 'Préparation de la recherche…';
-  setTimeout(() => {
-    buildIndex();
-    $('#q').disabled = false; $('#q').placeholder = 'Nom, adresse, ville…';
-    if ($('#q').value) search();
-  }, 50);
+  $('#q').disabled = false;
+  setTimeout(async () => {
+    const t0 = performance.now();
+    const ver = idxVersion();
+    if (!(await idxLoad(ver))) { await buildIndex(); idxSave(ver); }
+    window.HRidxMs = Math.round(performance.now() - t0);
+    $('#q').placeholder = 'Nom, adresse, ville…';
+    if ($('#q').value) search(); else if (document.activeElement === $('#q')) acEmpty();
+  }, 30);
   $('#aboutStats').textContent = `${E.length.toLocaleString('fr-FR')} établissements, ${D.meta.inspections.toLocaleString('fr-FR')} contrôles, du ${fmt(Math.round((Date.parse(D.meta.from) - EPOCH) / 864e5))} au ${fmt(Math.round((Date.parse(D.meta.to) - EPOCH) / 864e5))}. Données préparées le ${D.meta.generated}.`;
   route();
   checkUpdate(false);
@@ -113,12 +122,18 @@ const STREET = new Set(['rue', 'avenue', 'boulevard', 'place', 'quai', 'chemin',
 const canon = w => (w in ABBR ? ABBR[w] : w);
 const words = s => { const r = []; for (const w of norm(s).split(' ')) { if (!w) continue; const c = canon(w); if (c) r.push(c); } return r; };
 let VOC = [], vocId = new Map(), W, WS, WN, WA, WC, P, PS, IDF, PHON; // word ids per establishment, with field boundaries
-function buildIndex() {
+async function buildIndex() {
   const ids = [], starts = new Int32Array(E.length + 1), nameEnd = new Int32Array(E.length), addrEnd = new Int32Array(E.length), cityEnd = new Int32Array(E.length);
   const actWords = acts.map(a => [...new Set(words(a.replace(/\|/g, ' ')))]);
   const cityCache = new Map();
   const id = w => { let k = vocId.get(w); if (k === undefined) { k = VOC.length; VOC.push(w); vocId.set(w, k); } return k; };
+  let tick = performance.now();
   for (let i = 0; i < E.length; i++) {
+    // yield to the UI regularly so the app stays responsive while the index builds
+    if ((i & 1023) === 0 && performance.now() - tick > 40) {
+      $('#q').placeholder = `Préparation de la recherche… ${Math.round(i / E.length * 100)} %`;
+      await new Promise(r => setTimeout(r, 0)); tick = performance.now();
+    }
     const e = E[i];
     starts[i] = ids.length;
     for (const w of words(e[0])) ids.push(id(w));
@@ -147,6 +162,32 @@ function buildIndex() {
   IDF = new Float32Array(VOC.length); const lmax = Math.log(1 + E.length);
   for (let w = 0; w < VOC.length; w++) IDF[w] = 0.55 + 0.45 * Math.log(1 + E.length / Math.max(1, PS[w + 1] - PS[w])) / lmax;
   PHON = null;
+}
+// The index only depends on the data: keep it in IndexedDB so later launches skip the build.
+const IDXV = 1;
+const idxVersion = () => [IDXV, D.meta.generated, E.length, D.meta.inspections].join(':');
+function idb() {
+  return new Promise((ok, ko) => { const r = indexedDB.open('hygiene', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+}
+async function idxLoad(ver) {
+  try {
+    const db = await idb();
+    const v = await new Promise((ok, ko) => { const r = db.transaction('kv').objectStore('kv').get('idx'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+    db.close();
+    if (!v || v.ver !== ver) return false;
+    ({ VOC, W, WS, WN, WA, WC, P, PS, IDF } = v);
+    vocId = new Map(); for (let k = 0; k < VOC.length; k++) vocId.set(VOC[k], k);
+    PHON = null;
+    return true;
+  } catch (e) { return false; }
+}
+async function idxSave(ver) {
+  try {
+    const db = await idb();
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put({ ver, VOC, W, WS, WN, WA, WC, P, PS, IDF }, 'idx');
+    tx.oncomplete = () => db.close();
+  } catch (e) {}
 }
 function buildPhon() {
   PHON = new Map();
@@ -184,7 +225,7 @@ function matchTok(t, last) {
   const isNum = /^\d+$/.test(t);
   const ex = vocId.get(t), exDf = ex === undefined ? 0 : PS[ex + 1] - PS[ex];
   // a common word typed correctly is not "corrected" ("lyon" must not also match "leon")
-  const maxd = exDf >= 3 || isNum ? 0 : t.length >= 8 ? 2 : t.length >= 4 || LOOSE.has(t) ? 1 : t.length === 3 && !last ? 1 : 0;
+  const maxd = (exDf >= 3 && !LOOSE.has(t)) || isNum ? 0 : t.length >= 8 ? 2 : t.length >= 4 || LOOSE.has(t) ? 1 : t.length === 3 && !last ? 1 : 0;
   if (!PHON) buildPhon();
   const pt = t.length >= 3 && !isNum ? phon(t) : null;
   const pop = k => 0.08 * Math.log10(1 + PS[k + 1] - PS[k]);
@@ -231,15 +272,18 @@ function passes(i) {
 // glued words ("burgerking", "burgerkig") become two words when the whole has no direct match
 function expand(t) {
   if (t.length < 6 || vocId.has(t)) return [t];
-  for (let k = 0; k < VOC.length; k++) {
+  // a glued word that is itself (almost) a known word stays whole, unless that word is rare
+  // ("burgerkig" ~ "burgerking" in 2 names, but "burger" + "king" are everywhere)
+  let df = 0;
+  for (let k = 0; k < VOC.length && df < 20; k++) {
     const w = VOC[k];
-    if (w.startsWith(t)) return [t];
-    if (w[0] !== t[0] && w[1] !== t[1]) continue;
-    if (lev(t, w, 1) <= 1) return [t];
+    if (w.startsWith(t) || (w[0] === t[0] || w[1] === t[1]) && lev(t, w, 1) <= 1) df += PS[k + 1] - PS[k];
   }
+  if (df >= 20) return [t];
   for (let p = t.length - 3; p >= 3; p--) {
-    const l = t.slice(0, p), r = t.slice(p);
-    if (!vocId.has(l)) continue;
+    const l = canon(t.slice(0, p)), r = t.slice(p);
+    const lk = vocId.get(l);
+    if (lk === undefined || (df && PS[lk + 1] - PS[lk] < 3)) continue;
     for (let k = 0; k < VOC.length; k++) {
       const w = VOC[k];
       if (w[0] === r[0] && (w === r || w.startsWith(r) || lev(r, w, 1) <= 1)) { LOOSE.add(r); return [l, r]; }
@@ -400,6 +444,7 @@ function pills(f) {
 function search() {
   const raw = $('#q').value;
   $('#qx').hidden = !raw;
+  if (!W) { if (raw) $('#status').textContent = 'Préparation de la recherche… encore un instant.'; return; }
   if (!words(raw).length) { mode = 'home'; ignored.clear(); qFilter = null; pills(null); $('#anchor').hidden = true; $('#chips').innerHTML = ''; return showHome(); }
   const f = parseIntent(raw);
   qFilter = f; pills(f);
@@ -588,6 +633,28 @@ function betterNearby(i) {
   hlOff = false;
   return `<h3>${cur >= 3 ? 'Mieux notés' : 'Aussi très bien notés'} à moins de 600 m</h3><p class="small">Même type d'établissement, contrôle récent, jamais « à améliorer » ni « à corriger ».</p>` + rows;
 }
+const MEANING = ['',
+  "Aucune non-conformité, ou seulement des non-conformités mineures. C'est le meilleur niveau.",
+  "Quelques non-conformités sans danger : l'exploitant reçoit un courrier de rappel de la réglementation pour améliorer ses pratiques.",
+  "L'exploitant a été mis en demeure de corriger des problèmes dans un délai fixé, puis un nouveau contrôle vérifie les corrections.",
+  "Problèmes pouvant mettre en danger la santé des clients : l'administration a ordonné une fermeture, un retrait ou une suspension d'agrément (au moins le temps de corriger)."];
+// one-glance reading of the history: trend, worst level ever, how many of each
+function recordSummary(h) {
+  if (h.length < 2) return '<p class="small sum1">Un seul contrôle connu pour cet établissement.</p>';
+  const cur = h[0][1], prev = h[1][1], worst = Math.max(...h.map(x => x[1]));
+  const n = [0, 0, 0, 0, 0]; for (const x of h) n[x[1]]++;
+  const trend = cur < prev ? ['up', '↗ En amélioration', `mieux qu'au contrôle précédent (${LVs[prev].toLowerCase()})`]
+    : cur > prev ? ['down', '↘ En baisse', `moins bien qu'au contrôle précédent (${LVs[prev].toLowerCase()})`]
+    : ['flat', '→ Stable', 'même niveau qu\'au contrôle précédent'];
+  const span = h[0][0] - h[h.length - 1][0], yr = Math.round(span / 365);
+  const spanTxt = span < 45 ? 'quelques semaines' : span < 335 ? Math.round(span / 30.4) + ' mois' : yr <= 1 ? 'environ 1 an' : 'environ ' + yr + ' ans';
+  const bars = [1, 2, 3, 4].filter(l => n[l]).map(l => `<span class="cnt" style="--c:${COL[l]}"><b>${n[l]}×</b> ${esc(LVs[l])}</span>`).join('');
+  return `<div class="sum">
+    <div class="trend ${trend[0]}"><b>${trend[1]}</b><span>${esc(trend[2])}</span></div>
+    <div class="cnts">${bars}</div>
+    <p class="small">${h.length} contrôles sur ${spanTxt}. ${worst >= 3 ? `Pire note eue : <b style="color:${COL[worst]}">${esc(LVs[worst])}</b> (${esc(fmtShort(h.find(x => x[1] === worst)[0]))}).` : 'Jamais noté « à améliorer » ni « à corriger ».'}</p>
+  </div>`;
+}
 function detail(i) {
   const e = E[i]; if (!e) return route('');
   const k = keyOf(e);
@@ -595,6 +662,13 @@ function detail(i) {
   const h = e[7], cur = h[0];
   const labels = actLabels(e);
   const isFav = favs.includes(k);
+  // group the timeline by year, newest first
+  let lastY = null;
+  const itemsY = h.map((x, j) => {
+    const y = dayDate(x[0]).getUTCFullYear();
+    const head = y !== lastY ? `<li class="yr">${y}</li>` : ''; lastY = y;
+    return head;
+  });
   const items = h.map((x, j) => {
     const prev = h[j + 1];
     let gapTxt = '';
@@ -605,8 +679,9 @@ function detail(i) {
       if ((a < g1[1] && b > g1[0]) || (a < g2[1] && b > g2[0])) gapTxt = '<li style="--c:var(--line)"><span class="gap">Période sans archive : un contrôle a pu avoir lieu ici sans être conservé.</span></li>';
     }
     const ac = x.slice(2).map(a => acts[a]).join('|').split('|').map(s => s.trim()).filter(s => s && s !== '_');
-    return `<li style="--c:${COL[x[1]]}"><div class="dt">${esc(fmt(x[0]))}</div><div class="lv">${esc(LV[x[1]])}</div>${ac.length && labels.length > 1 ? `<div class="ac">${esc([...new Set(ac)].join(', '))}</div>` : ''}</li>` + gapTxt;
+    return itemsY[j] + `<li style="--c:${COL[x[1]]}"><div class="dt">${esc(fmt(x[0]))}</div><div class="lv">${esc(LV[x[1]])}</div>${ac.length && labels.length > 1 ? `<div class="ac">${esc([...new Set(ac)].join(', '))}</div>` : ''}</li>` + gapTxt;
   }).join('');
+  const summary = recordSummary(h);
   const strip = h.slice().reverse().map(x => `<i style="background:${COL[x[1]]}" title="${esc(fmt(x[0]) + ' : ' + LV[x[1]])}"></i>`).join('');
   const addr = [e[1], [e[2], coms[e[3]]].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const qmap = encodeURIComponent(e[0] + ', ' + addr);
@@ -617,7 +692,9 @@ function detail(i) {
     <p class="addr">${esc(addr)}</p>
     <div class="now l${cur[1]}" style="background:${COL[cur[1]]}">${badgeOn(cur[1])}<div><div class="lv">${esc(LV[cur[1]])}</div><div class="when">Dernier contrôle connu : ${esc(fmt(cur[0]))} (${esc(ago(cur[0]))})</div></div></div>
     ${old ? '<p class="small">Ce résultat a plus de 2 ans : l\'établissement a pu changer depuis, ou être contrôlé pendant une période sans archive.</p>' : ''}
+    <details class="why"><summary>Que veut dire « ${esc(LV[cur[1]])} » ?</summary><p>${esc(MEANING[cur[1]])}</p></details>
     <div class="acts">${labels.map(s => `<span>${esc(s)}</span>`).join('')}</div>
+    ${summary}
     <h3>Historique (${h.length} contrôle${h.length > 1 ? 's' : ''})</h3>
     ${h.length > 1 ? `<div class="strip" aria-hidden="true">${strip}</div>` : ''}
     <ul class="tl">${items}</ul>

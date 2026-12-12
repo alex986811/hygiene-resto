@@ -94,6 +94,20 @@ function draw() {
   if (z >= 14 || vis.length <= 1500) points(vis, z);
   else clusters(vis, z);
   note(vis.length ? '' : 'Aucun établissement ici avec ces filtres.');
+  legend(vis);
+}
+
+// legend = live count per level in view; tapping a level filters on it (same as the chips)
+function legend(vis) {
+  const n = [0, 0, 0, 0, 0]; for (const i of vis) n[lvl(H.E[i])]++;
+  const box = document.getElementById('legend');
+  box.innerHTML = [1, 2, 3, 4].map(l => {
+    const chip = document.querySelector(`.chip[data-l="${l}"]`);
+    const on = chip && chip.getAttribute('aria-pressed') === 'true';
+    const c = n[l] >= 10000 ? Math.round(n[l] / 1000) + 'k' : n[l] >= 1000 ? (n[l] / 1000).toFixed(1).replace('.', ',') + 'k' : n[l];
+    return `<button data-l="${l}" aria-pressed="${on}" title="${H.esc(H.LV[l])}"><em><i style="background:${H.COL[l]}"></i><b>${c}</b></em><span>${['', 'Très satisf.', 'Satisfaisant', 'À améliorer', 'À corriger'][l]}</span></button>`;
+  }).join('') + (H.colorMode() === 'worst' ? '<small>Couleur = pire note eue dans l\'historique</small>' : '');
+  box.onclick = ev => { const b = ev.target.closest('button'); if (!b) return; const chip = document.querySelector(`.chip[data-l="${b.dataset.l}"]`); if (chip) chip.click(); };
 }
 
 function points(vis, z) {
