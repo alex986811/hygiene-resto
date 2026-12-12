@@ -1,0 +1,45 @@
+name: Mise à jour des données
+
+on:
+  schedule:
+    - cron: '30 6 * * 1'   # chaque lundi, 7 h 30 heure de Paris (hiver)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Télécharger l'export officiel Alim'confiance
+        run: |
+          curl -fsSL --retry 4 --retry-delay 20 -o export.csv \
+            'https://dgal.opendatasoft.com/explore/dataset/export_alimconfiance/download/?format=csv&timezone=Europe/Paris&use_labels_for_header=true'
+          size=$(stat -c %s export.csv)
+          echo "Taille : $size octets"
+          test "$size" -gt 5000000
+          head -c 2000 export.csv | grep -q 'Synthese_eval_sanit'
+      - name: Fusionner dans l'historique
+        run: |
+          python3 scripts/update.py export.csv data.json
+          python3 -c "import json; m=json.load(open('data.json'))['meta']; json.dump({'generated': m['generated']}, open('version.json','w'))"
+          rm export.csv
+      - name: Publier
+        run: |
+          if git diff --quiet -- data.json; then echo "Rien de nouveau."; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data.json version.json
+          git commit -m "Données Alim'confiance du $(date -u +%F)"
+          git push
+          # a push made by this workflow may not start a Pages build on its own: ask for one
+          curl -fsS -X POST -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${{ github.repository }}/pages/builds" || echo "Reconstruction Pages non demandée"
